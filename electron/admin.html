@@ -198,6 +198,26 @@
         padding: 5px 10px;
         font-size: 11.5px;
       }
+      .update-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 13px;
+        border-radius: 10px;
+        border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+        background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+      }
+      .update-banner-text {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .version-tag {
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--muted);
+        margin-left: 5px;
+      }
       .ok-text {
         color: var(--ok);
       }
@@ -248,7 +268,7 @@
         <div class="brand">
           <img src="icon.png" alt="Codexia" />
           <div>
-            <h1>Codexia Server</h1>
+            <h1>Codexia Server <span id="appVersionText" class="version-tag"></span></h1>
             <div class="status-line">
               <span class="dot"></span>
               <span id="serverStatusText">Running locally…</span>
@@ -257,6 +277,12 @@
         </div>
         <button id="openBrowserBtn" type="button" class="btn-primary">Open Wiki in Browser</button>
       </header>
+
+      <!-- Update Available Banner -->
+      <div id="updateBanner" class="update-banner hidden">
+        <div id="updateBannerText" class="update-banner-text">Update available</div>
+        <button id="downloadUpdateBtn" type="button" class="btn-primary btn-sm">Download Update</button>
+      </div>
 
       <!-- Access URLs -->
       <section class="card">
@@ -333,9 +359,13 @@
       </section>
 
       <footer class="footer">
-        <button id="hideToTrayBtn" type="button">Hide to Tray</button>
+        <div class="actions">
+          <button id="hideToTrayBtn" type="button">Hide to Tray</button>
+          <button id="checkUpdatesBtn" type="button" class="btn-sm">Check for Updates</button>
+        </div>
         <button id="quitBtn" type="button" class="btn-danger">Stop Server &amp; Quit</button>
       </footer>
+      <div id="updateStatusNotice" class="notice hidden" style="text-align: left"></div>
     </div>
 
     <script src="admin.js"></script>

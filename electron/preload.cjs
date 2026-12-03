@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('codexiaAdmin', {
   openEnvFolder: () => ipcRenderer.invoke('codexia-admin:open-env-folder'),
   reloadEnv: () => ipcRenderer.invoke('codexia-admin:reload-env'),
   updatePrefs: (partial) => ipcRenderer.invoke('codexia-admin:update-prefs', partial),
+  checkUpdates: () => ipcRenderer.invoke('codexia-admin:check-updates'),
+  openReleasePage: () => ipcRenderer.invoke('codexia-admin:open-release-page'),
   hideToTray: () => ipcRenderer.invoke('codexia-admin:hide-to-tray'),
   quit: () => ipcRenderer.invoke('codexia-admin:quit'),
   onRefresh: (callback) => {

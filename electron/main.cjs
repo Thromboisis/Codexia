@@ -14,15 +14,147 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
+const GITHUB_REPO = 'Thromboisis/Codexia';
+const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
+
 let adminWindow = null;
 let tray = null;
 let serverHandle = null;
 let isQuitting = false;
+let currentEnvPath = '';
 let desktopPrefs = {
   minimizeToTray: true,
   openBrowserOnStartup: true,
   startOnLogin: false,
 };
+let updateState = {
+  checking: false,
+  currentVersion: app.getVersion(),
+  latestVersion: null,
+  updateAvailable: false,
+  releaseUrl: RELEASES_PAGE_URL,
+  checkedAt: null,
+  lastCheckManual: false,
+  error: null,
+};
+
+function parseVersionParts(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^v/i, '')
+    .split('-')[0];
+  return cleaned.split('.').map((n) => {
+    const num = Number.parseInt(n, 10);
+    return Number.isFinite(num) ? num : 0;
+  });
+}
+
+function isNewerVersion(candidate, current) {
+  const a = parseVersionParts(candidate);
+  const b = parseVersionParts(current);
+  const len = Math.max(a.length, b.length, 3);
+  for (let i = 0; i < len; i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
+  }
+  return false;
+}
+
+function sanitizeReleaseUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'github.com' &&
+      parsed.pathname.toLowerCase().startsWith(`/${GITHUB_REPO.toLowerCase()}/releases`)
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    // fall back to canonical releases URL
+  }
+  return RELEASES_PAGE_URL;
+}
+
+async function checkForUpdates(silent = false) {
+  if (updateState.checking) return updateState;
+  updateState = {
+    ...updateState,
+    checking: true,
+    currentVersion: app.getVersion(),
+    lastCheckManual: !silent,
+    error: null,
+  };
+  notifyAdminRefresh();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const response = await fetch(RELEASES_API_URL, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `Codexia-Desktop/${app.getVersion()}`,
+      },
+      signal: controller.signal,
+    });
+
+    if (response.status === 404) {
+      updateState = {
+        ...updateState,
+        checking: false,
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: RELEASES_PAGE_URL,
+        checkedAt: Date.now(),
+        error: silent ? null : 'No published GitHub Releases found yet.',
+      };
+    } else if (!response.ok) {
+      throw new Error(`GitHub returned status ${response.status}`);
+    } else {
+      const data = await response.json();
+      const tag = String(data?.tag_name || '').trim();
+      const latestVersion = tag.replace(/^v/i, '') || null;
+      const updateAvailable = Boolean(latestVersion && isNewerVersion(latestVersion, app.getVersion()));
+      updateState = {
+        ...updateState,
+        checking: false,
+        currentVersion: app.getVersion(),
+        latestVersion,
+        updateAvailable,
+        releaseUrl: sanitizeReleaseUrl(data?.html_url),
+        checkedAt: Date.now(),
+        error: null,
+      };
+    }
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      checking: false,
+      checkedAt: Date.now(),
+      error: silent
+        ? null
+        : err instanceof Error && err.name === 'AbortError'
+          ? 'Update check timed out.'
+          : 'Could not reach GitHub Releases right now.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  refreshTrayMenu();
+  notifyAdminRefresh();
+  return updateState;
+}
+
+function notifyAdminRefresh() {
+  if (adminWindow && !adminWindow.isDestroyed()) {
+    adminWindow.webContents.send('codexia:refresh');
+  }
+}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -220,7 +352,86 @@ function quitServerAndApp() {
   app.quit();
 }
 
+function buildTrayMenu() {
+  const items = [
+    {
+      label: `Codexia Server v${app.getVersion()} (Port ${serverHandle?.port || 3000})`,
+      enabled: false,
+    },
+  ];
+
+  if (updateState.updateAvailable && updateState.latestVersion) {
+    items.push({
+      label: `Update Available (v${updateState.latestVersion}) — Download`,
+      click: () => {
+        void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
+      },
+    });
+  }
+
+  items.push(
+    { type: 'separator' },
+    {
+      label: 'Open Wiki in Browser',
+      click: () => openWikiInBrowser(),
+    },
+    {
+      label: 'Show Control Panel',
+      click: () => showAdminWindow(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Open Project Folder',
+      click: () => {
+        const status = serverHandle?.getStatus();
+        if (status?.dataDir && fs.existsSync(status.dataDir)) {
+          void shell.openPath(status.dataDir);
+        }
+      },
+    },
+    {
+      label: 'Open .env Folder',
+      click: () => {
+        if (currentEnvPath) shell.showItemInFolder(currentEnvPath);
+      },
+    },
+    {
+      label: 'Reload .env Now',
+      click: () => {
+        serverHandle?.reloadEnv();
+        notifyAdminRefresh();
+      },
+    },
+    {
+      label: 'Check for Updates',
+      click: () => {
+        showAdminWindow();
+        void checkForUpdates(false);
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Codexia Server',
+      click: () => quitServerAndApp(),
+    }
+  );
+
+  return Menu.buildFromTemplate(items);
+}
+
+function refreshTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const port = serverHandle?.port || 3000;
+  tray.setToolTip(
+    updateState.updateAvailable && updateState.latestVersion
+      ? `Codexia Server (Port ${port}) — Update v${updateState.latestVersion} available`
+      : `Codexia Server — Running on port ${port}`
+  );
+  tray.setContextMenu(buildTrayMenu());
+}
+
 function createSystemTray(envPath) {
+  currentEnvPath = envPath;
   const iconPath = path.join(__dirname, 'icon.png');
   let trayIcon = nativeImage.createFromPath(iconPath);
   if (!trayIcon.isEmpty()) {
@@ -229,57 +440,11 @@ function createSystemTray(envPath) {
   }
 
   tray = new Tray(trayIcon);
-  tray.setToolTip(`Codexia Server — Running on port ${serverHandle?.port || 3000}`);
+  refreshTrayMenu();
 
-  const buildMenu = () =>
-    Menu.buildFromTemplate([
-      {
-        label: `Codexia Server (Port ${serverHandle?.port || 3000})`,
-        enabled: false,
-      },
-      { type: 'separator' },
-      {
-        label: 'Open Wiki in Browser',
-        click: () => openWikiInBrowser(),
-      },
-      {
-        label: 'Show Control Panel',
-        click: () => showAdminWindow(),
-      },
-      { type: 'separator' },
-      {
-        label: 'Open Project Folder',
-        click: () => {
-          const status = serverHandle?.getStatus();
-          if (status?.dataDir && fs.existsSync(status.dataDir)) {
-            void shell.openPath(status.dataDir);
-          }
-        },
-      },
-      {
-        label: 'Open .env Folder',
-        click: () => shell.showItemInFolder(envPath),
-      },
-      {
-        label: 'Reload .env Now',
-        click: () => {
-          serverHandle?.reloadEnv();
-          if (adminWindow && !adminWindow.isDestroyed()) {
-            adminWindow.webContents.send('codexia:refresh');
-          }
-        },
-      },
-      { type: 'separator' },
-      {
-        label: 'Quit Codexia Server',
-        click: () => quitServerAndApp(),
-      },
-    ]);
-
-  tray.setContextMenu(buildMenu());
   tray.on('click', () => {
     if (process.platform === 'darwin') {
-      tray.popUpContextMenu(buildMenu());
+      tray.popUpContextMenu(buildTrayMenu());
     } else if (adminWindow && adminWindow.isVisible()) {
       hideAdminWindowToTray();
     } else {
@@ -384,6 +549,7 @@ function buildPanelPayload() {
     supportsLoginItem: process.platform === 'win32' || process.platform === 'darwin',
     prefs: desktopPrefs,
     status,
+    update: updateState,
   };
 }
 
@@ -454,6 +620,16 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:check-updates', async () => {
+    await checkForUpdates(false);
+    return buildPanelPayload();
+  });
+
+  ipcMain.handle('codexia-admin:open-release-page', async () => {
+    void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
+    return true;
+  });
+
   ipcMain.handle('codexia-admin:hide-to-tray', async () => {
     hideAdminWindowToTray();
     return true;
@@ -472,6 +648,11 @@ app.whenReady().then(async () => {
     if (desktopPrefs.openBrowserOnStartup) {
       openWikiInBrowser();
     }
+
+    // Quietly check Thromboisis/Codexia GitHub Releases shortly after startup
+    setTimeout(() => {
+      void checkForUpdates(true);
+    }, 3500);
   } catch (err) {
     dialog.showErrorBox(
       'Codexia Failed to Start',

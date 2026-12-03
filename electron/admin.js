@@ -87,6 +87,37 @@
     } else {
       loginRow.classList.add('hidden');
     }
+
+    const upd = payload.update;
+    if (upd) {
+      if (upd.currentVersion) {
+        $('appVersionText').textContent = `v${upd.currentVersion}`;
+      }
+      const banner = $('updateBanner');
+      if (upd.updateAvailable && upd.latestVersion) {
+        $('updateBannerText').textContent = `Update v${upd.latestVersion} is available!`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      const notice = $('updateStatusNotice');
+      if (upd.lastCheckManual) {
+        if (upd.checking) {
+          showNotice(notice, 'Checking GitHub Releases for updates…', true);
+        } else if (upd.updateAvailable && upd.latestVersion) {
+          showNotice(
+            notice,
+            `New version v${upd.latestVersion} is ready to download (installed: v${upd.currentVersion}).`,
+            true
+          );
+        } else if (upd.error) {
+          showNotice(notice, upd.error, false);
+        } else if (upd.checkedAt) {
+          showNotice(notice, `Codexia is up to date (v${upd.currentVersion || '1.0.0'}).`, true);
+        }
+      }
+    }
   }
 
   async function refreshStatus() {
@@ -178,6 +209,38 @@
   $('prefStartOnLogin').addEventListener('change', async (e) => {
     const payload = await api.updatePrefs({ startOnLogin: Boolean(e.target.checked) });
     renderPayload(payload);
+  });
+
+  $('checkUpdatesBtn').addEventListener('click', async () => {
+    const btn = $('checkUpdatesBtn');
+    const notice = $('updateStatusNotice');
+    btn.disabled = true;
+    btn.textContent = 'Checking…';
+    try {
+      const payload = await api.checkUpdates();
+      renderPayload(payload);
+      const upd = payload?.update;
+      if (upd?.updateAvailable && upd.latestVersion) {
+        showNotice(
+          notice,
+          `New version v${upd.latestVersion} is ready to download (installed: v${upd.currentVersion}).`,
+          true
+        );
+      } else if (upd?.error) {
+        showNotice(notice, upd.error, false);
+      } else {
+        showNotice(notice, `Codexia is up to date (v${upd?.currentVersion || '1.0.0'}).`, true);
+      }
+    } catch {
+      showNotice(notice, 'Could not check GitHub Releases right now.', false);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Check for Updates';
+    }
+  });
+
+  $('downloadUpdateBtn').addEventListener('click', () => {
+    void api.openReleasePage();
   });
 
   $('hideToTrayBtn').addEventListener('click', () => {
