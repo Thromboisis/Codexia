@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "description": "Local-first worldbuilding wiki and AI co-writer",
+  "author": "Codexia <noreply@codexia.local>",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {

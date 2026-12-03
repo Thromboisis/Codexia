@@ -53,7 +53,8 @@ mac:
         - x64
 
 linux:
-  icon: build/icon.png
+  icon: build/icons
+  maintainer: Codexia <noreply@codexia.local>
   category: Office
   target:
     - target: AppImage
