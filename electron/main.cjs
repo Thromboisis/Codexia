@@ -28,9 +28,32 @@ let desktopPrefs = {
   openBrowserOnStartup: true,
   startOnLogin: false,
 };
+function formatDisplayVersion(raw) {
+  const cleaned = String(raw || '').trim().replace(/^v/i, '');
+  if (/^\d+\.\d+\.0$/.test(cleaned)) {
+    return cleaned.slice(0, -2);
+  }
+  return cleaned || '1.0';
+}
+
+function getAppDisplayVersion() {
+  try {
+    const versionFile = path.join(app.getAppPath(), 'VERSION');
+    if (fs.existsSync(versionFile)) {
+      const text = fs.readFileSync(versionFile, 'utf8').trim().replace(/^v/i, '');
+      if (/^\d+\.\d+(\.\d+)?$/.test(text)) {
+        return text;
+      }
+    }
+  } catch {
+    // fall back to package.json version
+  }
+  return formatDisplayVersion(app.getVersion());
+}
+
 let updateState = {
   checking: false,
-  currentVersion: app.getVersion(),
+  currentVersion: getAppDisplayVersion(),
   latestVersion: null,
   updateAvailable: false,
   releaseUrl: RELEASES_PAGE_URL,
@@ -81,10 +104,11 @@ function sanitizeReleaseUrl(rawUrl) {
 
 async function checkForUpdates(silent = false) {
   if (updateState.checking) return updateState;
+  const currentVersion = getAppDisplayVersion();
   updateState = {
     ...updateState,
     checking: true,
-    currentVersion: app.getVersion(),
+    currentVersion,
     lastCheckManual: !silent,
     error: null,
   };
@@ -97,7 +121,7 @@ async function checkForUpdates(silent = false) {
     const response = await fetch(RELEASES_API_URL, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': `Codexia-Desktop/${app.getVersion()}`,
+        'User-Agent': `Codexia-Desktop/${currentVersion}`,
       },
       signal: controller.signal,
     });
@@ -118,11 +142,11 @@ async function checkForUpdates(silent = false) {
       const data = await response.json();
       const tag = String(data?.tag_name || '').trim();
       const latestVersion = tag.replace(/^v/i, '') || null;
-      const updateAvailable = Boolean(latestVersion && isNewerVersion(latestVersion, app.getVersion()));
+      const updateAvailable = Boolean(latestVersion && isNewerVersion(latestVersion, currentVersion));
       updateState = {
         ...updateState,
         checking: false,
-        currentVersion: app.getVersion(),
+        currentVersion,
         latestVersion,
         updateAvailable,
         releaseUrl: sanitizeReleaseUrl(data?.html_url),
@@ -355,7 +379,7 @@ function quitServerAndApp() {
 function buildTrayMenu() {
   const items = [
     {
-      label: `Codexia Server v${app.getVersion()} (Port ${serverHandle?.port || 3000})`,
+      label: `Codexia Server v${getAppDisplayVersion()} (Port ${serverHandle?.port || 3000})`,
       enabled: false,
     },
   ];

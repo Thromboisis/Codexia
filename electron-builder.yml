@@ -11,6 +11,7 @@ files:
   - dist-server/**/*
   - electron/**/*
   - package.json
+  - VERSION
   - "!node_modules/**/{README.md,README,readme.md,CHANGELOG.md,*.map}"
   - "!src/**"
   - "!server/**"
