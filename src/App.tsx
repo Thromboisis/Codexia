@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   ChevronRight,
   History,
   Menu,
@@ -15,6 +17,7 @@ import {
   fetchServerConfig,
   loadLocalWorkspace,
   loginWithPassword,
+  reloadServerEnv,
   reorderLocalPages,
   saveLocalRevision,
   switchProjectFolder,
@@ -82,10 +85,15 @@ export default function App() {
 
   const [dataDir, setDataDir] = useState('');
   const [dataDirLocked, setDataDirLocked] = useState(false);
+  const [envFilePath, setEnvFilePath] = useState('');
   const [aiInfo, setAiInfo] = useState<ActiveAiConfigInfo | null>(null);
   const [profile, setProfile] = useState<WorkspaceProfile | null>(null);
   const [pages, setPages] = useState<WikiPage[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [navState, setNavState] = useState<{ stack: string[]; index: number }>({
+    stack: [],
+    index: -1,
+  });
   const [revisions, setRevisions] = useState<PageRevision[]>([]);
 
   // Panels & modals
@@ -131,19 +139,127 @@ export default function App() {
     }
   }, []);
 
+  const navigateToPage = useCallback((pageId: string) => {
+    if (!pageId) return;
+    setActivePageId(pageId);
+    setNavState((prev) => {
+      if (prev.index >= 0 && prev.stack[prev.index] === pageId) {
+        return prev;
+      }
+      const nextStack = [...prev.stack.slice(0, prev.index + 1), pageId].slice(-100);
+      return { stack: nextStack, index: nextStack.length - 1 };
+    });
+  }, []);
+
+  const resetNavHistory = useCallback((initialPageId: string | null) => {
+    setActivePageId(initialPageId);
+    setNavState(initialPageId ? { stack: [initialPageId], index: 0 } : { stack: [], index: -1 });
+  }, []);
+
+  const validPageIdSet = useMemo(() => new Set(pages.map((p) => p.id)), [pages]);
+
+  const prevHistoryPage = useMemo(() => {
+    for (let i = navState.index - 1; i >= 0; i--) {
+      const id = navState.stack[i];
+      if (validPageIdSet.has(id)) {
+        return { index: i, page: pages.find((p) => p.id === id) || null };
+      }
+    }
+    return null;
+  }, [navState, pages, validPageIdSet]);
+
+  const nextHistoryPage = useMemo(() => {
+    for (let i = navState.index + 1; i < navState.stack.length; i++) {
+      const id = navState.stack[i];
+      if (validPageIdSet.has(id)) {
+        return { index: i, page: pages.find((p) => p.id === id) || null };
+      }
+    }
+    return null;
+  }, [navState, pages, validPageIdSet]);
+
+  const handleGoBack = useCallback(() => {
+    if (!prevHistoryPage?.page) return;
+    setNavState((prev) => ({ ...prev, index: prevHistoryPage.index }));
+    setActivePageId(prevHistoryPage.page.id);
+  }, [prevHistoryPage]);
+
+  const handleGoForward = useCallback(() => {
+    if (!nextHistoryPage?.page) return;
+    setNavState((prev) => ({ ...prev, index: nextHistoryPage.index }));
+    setActivePageId(nextHistoryPage.page.id);
+  }, [nextHistoryPage]);
+
+  // Keyboard (Alt+Left/Right or Cmd+[/]) and mouse side-button Back/Forward shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || '');
+      if (isMac && e.metaKey && !e.shiftKey && !e.altKey) {
+        if (e.key === '[') {
+          e.preventDefault();
+          handleGoBack();
+          return;
+        }
+        if (e.key === ']') {
+          e.preventDefault();
+          handleGoForward();
+          return;
+        }
+      }
+      if (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleGoBack();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleGoForward();
+        }
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        handleGoBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        handleGoForward();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [handleGoBack, handleGoForward]);
+
   const hydrateWorkspace = useCallback(async () => {
     const ws = await loadLocalWorkspace();
     setDataDir(ws.dataDir);
     setDataDirLocked(ws.dataDirLocked);
+    if (ws.envFilePath) setEnvFilePath(ws.envFilePath);
     setProfile(ws.profile);
     setPages(ws.pages);
     setAiInfo(ws.ai);
-    setActivePageId((curr) => {
-      if (curr && ws.pages.some((p) => p.id === curr)) return curr;
-      const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
-      return preferred?.id || ws.pages[0]?.id || null;
-    });
+    const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
+    const initialId = preferred?.id || ws.pages[0]?.id || null;
+    resetNavHistory(initialId);
     setBootState('ready');
+  }, [resetNavHistory]);
+
+  const handleReloadEnv = useCallback(async () => {
+    const res = await reloadServerEnv();
+    setAiInfo(res.ai);
+    setPasswordProtected(res.passwordProtected);
+    setDataDirLocked(res.dataDirLocked);
+    if (res.envFilePath) setEnvFilePath(res.envFilePath);
+    return {
+      ai: res.ai,
+      envFilePath: res.envFilePath,
+      envFileExists: res.envFileExists,
+    };
   }, []);
 
   // Boot: check server config & load local project folder immediately unless APP_PASSWORD is enabled
@@ -155,6 +271,7 @@ export default function App() {
         if (cancelled) return;
         setPasswordProtected(cfg.passwordProtected);
         setDataDirLocked(cfg.dataDirLocked);
+        if (cfg.envFilePath) setEnvFilePath(cfg.envFilePath);
         setAiInfo(cfg.ai);
         if (cfg.passwordProtected && !cfg.authenticated) {
           setBootState('locked');
@@ -172,6 +289,21 @@ export default function App() {
       cancelled = true;
     };
   }, [hydrateWorkspace]);
+
+  // Refresh live .env config status whenever Settings modal opens
+  useEffect(() => {
+    if (!settingsModalOpen || bootState !== 'ready') return;
+    void fetchServerConfig()
+      .then((cfg) => {
+        setAiInfo(cfg.ai);
+        setPasswordProtected(cfg.passwordProtected);
+        setDataDirLocked(cfg.dataDirLocked);
+        if (cfg.envFilePath) setEnvFilePath(cfg.envFilePath);
+      })
+      .catch(() => {
+        // non-fatal
+      });
+  }, [settingsModalOpen, bootState]);
 
   // Fetch revision history from disk whenever active page changes
   useEffect(() => {
@@ -224,7 +356,7 @@ export default function App() {
     clearSessionToken();
     setPages([]);
     setProfile(null);
-    setActivePageId(null);
+    resetNavHistory(null);
     setBootState('locked');
   };
 
@@ -251,14 +383,14 @@ export default function App() {
           contentHtml,
         });
         setPages((prev) => [...prev, created]);
-        setActivePageId(created.id);
+        navigateToPage(created.id);
         return created;
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : 'Failed to create page on disk.');
         return null;
       }
     },
-    [pages]
+    [navigateToPage, pages]
   );
 
   const handleContentChange = useCallback(
@@ -395,14 +527,19 @@ export default function App() {
       const remaining = pages.filter((p) => !toDelete.has(p.id));
       setPages(remaining);
       if (activePageId && toDelete.has(activePageId)) {
-        setActivePageId(remaining[0]?.id || null);
+        const fallbackId = remaining[0]?.id || null;
+        if (fallbackId) {
+          navigateToPage(fallbackId);
+        } else {
+          resetNavHistory(null);
+        }
       }
 
       void deleteLocalPageTree(pageId, idsArr).catch((err) =>
         setSaveError(err instanceof Error ? err.message : 'Failed to delete page from disk.')
       );
     },
-    [activePageId, pages]
+    [activePageId, navigateToPage, pages, resetNavHistory]
   );
 
   const handleSaveSnapshot = useCallback(
@@ -471,9 +608,9 @@ export default function App() {
       setProfile(res.profile);
       setPages(res.pages);
       const preferred = res.pages.find((p) => p.id === 'page-major-factions');
-      setActivePageId(preferred?.id || res.pages[0]?.id || null);
+      resetNavHistory(preferred?.id || res.pages[0]?.id || null);
     },
-    []
+    [resetNavHistory]
   );
 
   if (bootState === 'loading') {
@@ -512,7 +649,7 @@ export default function App() {
           theme={theme}
           mobileOpen={sidebarMobileOpen}
           onCloseMobile={() => setSidebarMobileOpen(false)}
-          onSelectPage={(id) => setActivePageId(id)}
+          onSelectPage={navigateToPage}
           onCreatePage={(parentId, kind) => {
             void handleCreatePage(parentId, kind);
           }}
@@ -526,7 +663,7 @@ export default function App() {
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-4 bg-white dark:bg-[#0d1117]">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarMobileOpen(true)}
@@ -550,6 +687,38 @@ export default function App() {
               )}
             </button>
 
+            {/* Browser-style Back / Forward Navigation */}
+            <div className="flex items-center gap-0.5 shrink-0 pr-1 border-r border-slate-200 dark:border-slate-800 mr-0.5">
+              <button
+                type="button"
+                onClick={handleGoBack}
+                disabled={!prevHistoryPage?.page}
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                title={
+                  prevHistoryPage?.page
+                    ? `Back to ${prevHistoryPage.page.title}`
+                    : 'No previous page'
+                }
+                aria-label="Go back to previous page"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleGoForward}
+                disabled={!nextHistoryPage?.page}
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                title={
+                  nextHistoryPage?.page
+                    ? `Forward to ${nextHistoryPage.page.title}`
+                    : 'No forward page'
+                }
+                aria-label="Go forward to next page"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
             <nav
               aria-label="Breadcrumb"
               className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden"
@@ -561,7 +730,7 @@ export default function App() {
                     {idx > 0 && <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />}
                     <button
                       type="button"
-                      onClick={() => setActivePageId(crumb.id)}
+                      onClick={() => navigateToPage(crumb.id)}
                       className={`truncate max-w-[140px] sm:max-w-[200px] hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
                         isLast ? 'font-medium text-slate-900 dark:text-slate-100' : ''
                       }`}
@@ -667,7 +836,7 @@ export default function App() {
                 allPages={pages}
                 useFullWikiContext={useFullWikiContext}
                 onContentChange={handleContentChange}
-                onNavigatePage={(targetId) => setActivePageId(targetId)}
+                onNavigatePage={navigateToPage}
                 onQuickCreateLinkedPage={async (title) => {
                   const parentId =
                     activePage.kind === 'collection' ? activePage.id : activePage.parentId;
@@ -710,7 +879,7 @@ export default function App() {
         onToggleFullWikiContext={setUseFullWikiContext}
         lookupMode={lookupMode}
         onChangeLookupMode={handleChangeLookupMode}
-        onNavigatePage={(targetId) => setActivePageId(targetId)}
+        onNavigatePage={navigateToPage}
         onInsertIntoCurrentPage={(richHtml) => {
           handleSaveSnapshot('Before inserting AI draft');
           editorRef.current?.insertRichHtmlAtEnd(richHtml);
@@ -748,7 +917,9 @@ export default function App() {
         dataDir={dataDir}
         dataDirLocked={dataDirLocked}
         passwordProtected={passwordProtected}
+        envFilePath={envFilePath}
         aiInfo={aiInfo}
+        onReloadEnv={handleReloadEnv}
         onRenameWorkspace={handleRenameWorkspace}
         onChangeProjectFolder={handleChangeProjectFolder}
         theme={theme}

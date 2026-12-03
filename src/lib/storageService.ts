@@ -47,6 +47,17 @@ export async function fetchServerConfig(): Promise<ServerConfigInfo> {
   return apiRequest<ServerConfigInfo>('/api/config', { method: 'GET' });
 }
 
+export async function reloadServerEnv(): Promise<{
+  ok: boolean;
+  envFilePath: string;
+  envFileExists: boolean;
+  passwordProtected: boolean;
+  dataDirLocked: boolean;
+  ai: ActiveAiConfigInfo;
+}> {
+  return apiRequest('/api/config/reload-env', { method: 'POST' });
+}
+
 export async function loginWithPassword(password: string): Promise<string> {
   const res = await apiRequest<{ ok: boolean; token: string }>('/api/auth/login', {
     method: 'POST',
@@ -59,6 +70,7 @@ export async function loginWithPassword(password: string): Promise<string> {
 export async function loadLocalWorkspace(): Promise<{
   dataDir: string;
   dataDirLocked: boolean;
+  envFilePath?: string;
   profile: WorkspaceProfile;
   pages: WikiPage[];
   ai: ActiveAiConfigInfo;

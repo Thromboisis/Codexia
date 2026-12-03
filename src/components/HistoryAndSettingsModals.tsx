@@ -12,6 +12,7 @@ import {
   History,
   Loader2,
   Moon,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -251,7 +252,13 @@ interface SettingsModalProps {
   dataDir: string;
   dataDirLocked: boolean;
   passwordProtected: boolean;
+  envFilePath: string;
   aiInfo: ActiveAiConfigInfo | null;
+  onReloadEnv: () => Promise<{
+    ai: ActiveAiConfigInfo;
+    envFilePath: string;
+    envFileExists: boolean;
+  }>;
   onRenameWorkspace: (name: string) => void;
   onChangeProjectFolder: (targetDir: string, copyExistingData: boolean) => Promise<void>;
   theme: ThemeMode;
@@ -266,7 +273,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   dataDir,
   dataDirLocked,
   passwordProtected,
+  envFilePath,
   aiInfo,
+  onReloadEnv,
   onRenameWorkspace,
   onChangeProjectFolder,
   theme,
@@ -275,6 +284,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [nameInput, setNameInput] = useState(workspaceName);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [envReloading, setEnvReloading] = useState(false);
+  const [envNotice, setEnvNotice] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
 
   // Project Folder Picker state
   const [folderInput, setFolderInput] = useState(dataDir);
@@ -309,6 +320,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [open, desktopBridge]);
 
   if (!open) return null;
+
+  const handleReloadEnvClick = async () => {
+    if (envReloading) return;
+    setEnvReloading(true);
+    setEnvNotice(null);
+    try {
+      const res = await onReloadEnv();
+      if (res.ai.configured) {
+        setEnvNotice({
+          kind: 'ok',
+          text: `Reloaded .env — ${res.ai.providerLabel} (${res.ai.model}) is ready.`,
+        });
+      } else if (!res.envFileExists) {
+        setEnvNotice({
+          kind: 'warn',
+          text: `No .env file found at ${res.envFilePath}.`,
+        });
+      } else {
+        setEnvNotice({
+          kind: 'warn',
+          text: 'Reloaded .env, but no API key was detected yet. Check that the file is named ".env" (not ".env.txt") and has GEMINI_API_KEY=... with no leading #.',
+        });
+      }
+    } catch (err) {
+      setEnvNotice({
+        kind: 'warn',
+        text: err instanceof Error ? err.message : 'Failed to reload .env file.',
+      });
+    } finally {
+      setEnvReloading(false);
+    }
+  };
 
   const handleNativeFolderPick = async () => {
     if (!desktopBridge?.pickFolder || folderBusy) return;
@@ -640,33 +683,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {aiInfo?.model || 'gemini-4-hydrogen'}
                 </span>
               </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">API Key Status</span>
+                <span
+                  className={`font-medium ${
+                    aiInfo?.configured
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {aiInfo?.configured ? 'Configured & Ready' : 'Not Detected Yet'}
+                </span>
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200 dark:border-slate-800 leading-relaxed">
                 Uses Google Gemini by default, or works with any <strong>OpenAI-compatible</strong>{' '}
                 platform (OpenAI, OpenRouter, Ollama, LM Studio, Groq, etc.) by setting{' '}
                 <code className="font-mono">AI_BASE_URL</code>,{' '}
                 <code className="font-mono">AI_MODEL</code>, and{' '}
-                <code className="font-mono">AI_API_KEY</code> in your server <code className="font-mono">.env</code> file.
+                <code className="font-mono">AI_API_KEY</code> in your <code className="font-mono">.env</code> file.
+                Changes saved to <code className="font-mono">.env</code> hot-reload automatically without restarting.
               </p>
-              {desktopBridge?.isDesktop && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Desktop Config File (restart app after editing):
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-700 dark:text-slate-200 truncate">
-                      {desktopInfo?.configFile || 'App Data .env'}
-                    </div>
+
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Active <code className="font-mono">.env</code> File Being Watched:
                   </div>
+                  <div className="font-mono text-[11px] text-slate-700 dark:text-slate-200 break-all">
+                    {desktopInfo?.configFile || envFilePath || '.env'}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void desktopBridge.openConfigFile()}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1117] hover:border-[#1a73e8] text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0"
+                    disabled={envReloading}
+                    onClick={() => void handleReloadEnvClick()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-50 text-white whitespace-nowrap"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Open Desktop .env Folder</span>
+                    <RefreshCw className={`w-3.5 h-3.5 ${envReloading ? 'animate-spin' : ''}`} />
+                    <span>{envReloading ? 'Reloading…' : 'Reload .env Now'}</span>
                   </button>
+
+                  {desktopBridge?.isDesktop && (
+                    <button
+                      type="button"
+                      onClick={() => void desktopBridge.openConfigFile()}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1117] hover:border-[#1a73e8] text-slate-800 dark:text-slate-100 whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Desktop .env Folder</span>
+                    </button>
+                  )}
                 </div>
-              )}
+
+                {envNotice && (
+                  <p
+                    className={`text-[11px] leading-relaxed ${
+                      envNotice.kind === 'ok'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {envNotice.text}
+                  </p>
+                )}
+              </div>
             </div>
           </section>
 

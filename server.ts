@@ -14,6 +14,11 @@ import {
   buildSummaryFirstContext,
   parseAiLookupRequest,
 } from './server/contextualSearch';
+import {
+  getActiveEnvFilePath,
+  reloadEnvFileIfChanged,
+  startEnvFileWatcher,
+} from './server/envReload';
 import { refreshAiLoreSummaries, syncLocalLoreIndex } from './server/summaryIndex';
 import {
   createPage,
@@ -108,9 +113,29 @@ export interface StartCodexiaServerOptions {
   allowPortFallback?: boolean;
 }
 
+export interface CodexiaServerStatus {
+  dataDir: string;
+  dataDirLocked: boolean;
+  pageCount: number;
+  envFilePath: string;
+  envFileExists: boolean;
+  passwordProtected: boolean;
+  ai: ReturnType<typeof getActiveAiInfo>;
+}
+
+export interface CodexiaServerHandle {
+  port: number;
+  close: () => void;
+  getStatus: () => CodexiaServerStatus;
+  reloadEnv: () => CodexiaServerStatus;
+  setProjectFolder: (targetDir: string, copyExistingData?: boolean) => CodexiaServerStatus;
+}
+
 export async function startCodexiaServer(
   options: StartCodexiaServerOptions = {}
-): Promise<{ port: number; close: () => void }> {
+): Promise<CodexiaServerHandle> {
+  startEnvFileWatcher();
+
   const app = express();
   app.use(express.json({ limit: '6mb' }));
 
@@ -118,8 +143,9 @@ export async function startCodexiaServer(
     res.json({ ok: true });
   });
 
-  // Public non-secret config endpoint
+  // Public non-secret config endpoint (auto-checks .env for live updates)
   app.get('/api/config', (req, res) => {
+    const envStatus = reloadEnvFileIfChanged();
     const protectedMode = isPasswordProtected();
     const authenticated = !protectedMode || verifySessionToken(extractBearerToken(req));
     res.json({
@@ -127,12 +153,28 @@ export async function startCodexiaServer(
       authenticated,
       dataDir: authenticated ? getActiveDataDir() : '',
       dataDirLocked: isDataDirLockedByEnv(),
+      envFilePath: authenticated ? envStatus.envFilePath : '',
+      envFileExists: authenticated ? envStatus.exists : false,
+      ai: getActiveAiInfo(),
+    });
+  });
+
+  // Manual .env reload trigger (for immediate confirmation after saving .env externally)
+  app.post('/api/config/reload-env', requireAppAuth, (_req, res) => {
+    const envStatus = reloadEnvFileIfChanged(true);
+    res.json({
+      ok: true,
+      envFilePath: envStatus.envFilePath || getActiveEnvFilePath(),
+      envFileExists: envStatus.exists,
+      passwordProtected: isPasswordProtected(),
+      dataDirLocked: isDataDirLockedByEnv(),
       ai: getActiveAiInfo(),
     });
   });
 
   // Optional self-hosted password unlock
   app.post('/api/auth/login', (req, res) => {
+    reloadEnvFileIfChanged();
     if (!isPasswordProtected()) {
       res.json({ ok: true, token: '' });
       return;
@@ -150,10 +192,12 @@ export async function startCodexiaServer(
   // =========================================================================
   app.get('/api/workspace', requireAppAuth, (_req, res) => {
     try {
+      const envStatus = reloadEnvFileIfChanged();
       const data = loadWorkspace();
       res.json({
         ...data,
         dataDirLocked: isDataDirLockedByEnv(),
+        envFilePath: envStatus.envFilePath,
         ai: getActiveAiInfo(),
       });
     } catch (err) {
@@ -342,6 +386,7 @@ export async function startCodexiaServer(
 
   app.post('/api/index/refresh', requireAppAuth, async (req, res) => {
     try {
+      reloadEnvFileIfChanged();
       const { force } = (req.body || {}) as { force?: boolean };
       const { dataDir, pages } = loadWorkspace();
       const result = await refreshAiLoreSummaries({
@@ -405,6 +450,7 @@ export async function startCodexiaServer(
 
   const handleAiChat: express.RequestHandler = async (req, res) => {
     try {
+      reloadEnvFileIfChanged();
       const {
         messages,
         currentPageId,
@@ -542,6 +588,7 @@ export async function startCodexiaServer(
 
   const handleAiInline: express.RequestHandler = async (req, res) => {
     try {
+      reloadEnvFileIfChanged();
       const { selectedText, instruction, currentPageId, currentPageTitle, useFullWikiContext } =
         req.body as {
           selectedText?: string;
@@ -622,7 +669,31 @@ export async function startCodexiaServer(
   const targetHost = options.host || '0.0.0.0';
   const preferredPort = typeof options.port === 'number' ? options.port : PORT;
 
-  const listenOnPort = (portToTry: number): Promise<{ port: number; close: () => void }> =>
+  const getStatus = () => {
+    const envStatus = reloadEnvFileIfChanged();
+    const { pages } = loadWorkspace();
+    return {
+      dataDir: getActiveDataDir(),
+      dataDirLocked: isDataDirLockedByEnv(),
+      pageCount: pages.length,
+      envFilePath: envStatus.envFilePath || getActiveEnvFilePath(),
+      envFileExists: envStatus.exists,
+      passwordProtected: isPasswordProtected(),
+      ai: getActiveAiInfo(),
+    };
+  };
+
+  const reloadEnv = () => {
+    reloadEnvFileIfChanged(true);
+    return getStatus();
+  };
+
+  const changeFolder = (targetDir: string, copyExistingData = true) => {
+    setProjectFolder({ targetDir, copyExistingData });
+    return getStatus();
+  };
+
+  const listenOnPort = (portToTry: number): Promise<CodexiaServerHandle> =>
     new Promise((resolve, reject) => {
       const httpServer = app.listen(portToTry, targetHost, () => {
         const addr = httpServer.address();
@@ -634,6 +705,9 @@ export async function startCodexiaServer(
           close: () => {
             httpServer.close();
           },
+          getStatus,
+          reloadEnv,
+          setProjectFolder: changeFolder,
         });
       });
 

@@ -155,6 +155,8 @@ export interface ServerConfigInfo {
   authenticated: boolean;
   dataDir: string;
   dataDirLocked: boolean;
+  envFilePath?: string;
+  envFileExists?: boolean;
   ai: ActiveAiConfigInfo;
 }
 
