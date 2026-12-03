@@ -1,0 +1,190 @@
+{
+  "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Private metadata for a user's worldbuilding wiki workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the worldbuilding wiki workspace."
+        },
+        "seeded": {
+          "type": "boolean",
+          "description": "Whether the starter fantasy worldbuilding structure has been seeded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was last updated."
+        }
+      },
+      "required": ["ownerId", "workspaceName", "seeded", "createdAt", "updatedAt"]
+    },
+    "WikiPage": {
+      "title": "WikiPage",
+      "description": "A wiki collection/folder or lore page stored in a nested hierarchy.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier matching the Firestore document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the page owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Title of the wiki page or collection."
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16,
+          "description": "Custom emoji icon representing the page."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["collection", "page"],
+          "description": "Whether this node acts as a top-level collection/folder or a lore page."
+        },
+        "parentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]*$",
+          "description": "Parent page/collection ID, or empty string for root-level nodes."
+        },
+        "order": {
+          "type": "number",
+          "description": "Sort order index among siblings."
+        },
+        "contentHtml": {
+          "type": "string",
+          "maxLength": 500000,
+          "description": "Sanitized rich HTML body from the TipTap WYSIWYG editor."
+        },
+        "plainText": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Extracted plain text for full-text search and Gemini full-wiki context."
+        },
+        "linkedPageIds": {
+          "type": "array",
+          "description": "List of target page IDs referenced via internal [[ wiki links (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the page was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the page was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "icon",
+        "kind",
+        "parentId",
+        "order",
+        "contentHtml",
+        "plainText",
+        "linkedPageIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PageRevision": {
+      "title": "PageRevision",
+      "description": "An immutable historical snapshot of a wiki page for revision history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique revision identifier matching the document ID."
+        },
+        "pageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent wiki page document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Page title at the time of snapshot."
+        },
+        "contentHtml": {
+          "type": "string",
+          "maxLength": 500000,
+          "description": "Rich HTML content at the time of snapshot."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short description of why the revision was saved."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the revision was captured."
+        }
+      },
+      "required": ["id", "pageId", "ownerId", "title", "contentHtml", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/WorkspaceProfile" },
+      "description": "Owner-isolated workspace profile document."
+    },
+    "/users/{userId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/WikiPage" },
+      "description": "All wiki collections and nested pages owned by the user."
+    },
+    "/users/{userId}/pages/{pageId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/PageRevision" },
+      "description": "Immutable revision history snapshots for a specific wiki page."
+    }
+  }
+}

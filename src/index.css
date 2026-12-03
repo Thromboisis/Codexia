@@ -1,0 +1,343 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, Cambria, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+}
+
+/* Editorial TipTap / ProseMirror Canvas */
+.codexia-editor .ProseMirror {
+  outline: none;
+  min-height: 52vh;
+  font-size: 0.985rem;
+  line-height: 1.72;
+  color: #1e293b;
+}
+
+.dark .codexia-editor .ProseMirror {
+  color: #e2e8f0;
+}
+
+.codexia-editor .ProseMirror > * + * {
+  margin-top: 0.85rem;
+}
+
+.codexia-editor .ProseMirror h1 {
+  font-family: var(--font-display);
+  font-size: 1.9rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  margin-top: 1.75rem;
+  margin-bottom: 0.5rem;
+  color: #0f172a;
+}
+
+.dark .codexia-editor .ProseMirror h1 {
+  color: #f8fafc;
+}
+
+.codexia-editor .ProseMirror h2 {
+  font-family: var(--font-display);
+  font-size: 1.42rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin-top: 1.6rem;
+  margin-bottom: 0.45rem;
+  color: #0f172a;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.dark .codexia-editor .ProseMirror h2 {
+  color: #f1f5f9;
+  border-bottom-color: #21262d;
+}
+
+.codexia-editor .ProseMirror h3 {
+  font-family: var(--font-sans);
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1.25rem;
+  margin-bottom: 0.3rem;
+  color: #0f172a;
+}
+
+.dark .codexia-editor .ProseMirror h3 {
+  color: #f1f5f9;
+}
+
+.codexia-editor .ProseMirror ul {
+  list-style-type: disc;
+  padding-left: 1.45rem;
+}
+
+.codexia-editor .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.45rem;
+}
+
+.codexia-editor .ProseMirror li {
+  margin-top: 0.25rem;
+}
+
+.codexia-editor .ProseMirror hr {
+  border: none;
+  border-top: 1px solid #e2e8f0;
+  margin: 1.75rem 0;
+}
+
+.dark .codexia-editor .ProseMirror hr {
+  border-top-color: #21262d;
+}
+
+/* Callout Box (Clean 1px all-around hairline border, subtle surface tint, no thick left bar) */
+.codexia-editor .ProseMirror blockquote,
+.codexia-editor .ProseMirror div[data-callout] {
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  border-radius: 0.625rem;
+  padding: 0.9rem 1.15rem;
+  margin: 1.15rem 0;
+  color: #334155;
+}
+
+.dark .codexia-editor .ProseMirror blockquote,
+.dark .codexia-editor .ProseMirror div[data-callout] {
+  border-color: #30363d;
+  background-color: #161b22;
+  color: #cbd5e1;
+}
+
+.codexia-editor .ProseMirror code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background-color: #f1f5f9;
+  color: #0f172a;
+  padding: 0.14rem 0.35rem;
+  border-radius: 0.3rem;
+}
+
+.dark .codexia-editor .ProseMirror code {
+  background-color: #1f2937;
+  color: #e2e8f0;
+}
+
+.codexia-editor .ProseMirror pre {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  padding: 1rem 1.15rem;
+  border-radius: 0.625rem;
+  overflow-x: auto;
+}
+
+.codexia-editor .ProseMirror pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+/* Placeholder styling */
+.codexia-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94a3b8;
+  pointer-events: none;
+  height: 0;
+}
+
+.dark .codexia-editor .ProseMirror p.is-editor-empty:first-child::before {
+  color: #64748b;
+}
+
+/* Internal Wiki Links */
+.codexia-editor .ProseMirror span[data-wiki-link],
+.codexia-editor .ProseMirror a[data-wiki-link] {
+  color: #1a73e8;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: rgba(26, 115, 232, 0.38);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.2rem;
+  transition: background-color 150ms ease, text-decoration-color 150ms ease;
+}
+
+.codexia-editor .ProseMirror span[data-wiki-link]:hover,
+.codexia-editor .ProseMirror a[data-wiki-link]:hover {
+  background-color: rgba(26, 115, 232, 0.1);
+  text-decoration-color: #1a73e8;
+}
+
+.dark .codexia-editor .ProseMirror span[data-wiki-link],
+.dark .codexia-editor .ProseMirror a[data-wiki-link] {
+  color: #60a5fa;
+  text-decoration-color: rgba(96, 165, 250, 0.42);
+}
+
+.dark .codexia-editor .ProseMirror span[data-wiki-link]:hover,
+.dark .codexia-editor .ProseMirror a[data-wiki-link]:hover {
+  background-color: rgba(96, 165, 250, 0.14);
+  text-decoration-color: #60a5fa;
+}
+
+/* Rich Tables */
+.codexia-editor .ProseMirror .tableWrapper {
+  overflow-x: auto;
+  margin: 1.25rem 0;
+  border-radius: 0.625rem;
+  border: 1px solid #cbd5e1;
+}
+
+.dark .codexia-editor .ProseMirror .tableWrapper {
+  border-color: #30363d;
+}
+
+.codexia-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0;
+  table-layout: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.codexia-editor .ProseMirror th,
+.codexia-editor .ProseMirror td {
+  border: 1px solid #cbd5e1;
+  padding: 0.65rem 0.85rem;
+  vertical-align: top;
+  min-width: 100px;
+  position: relative;
+}
+
+.dark .codexia-editor .ProseMirror th,
+.dark .codexia-editor .ProseMirror td {
+  border-color: #30363d;
+}
+
+.codexia-editor .ProseMirror th {
+  font-weight: 700;
+  text-align: left;
+  background-color: #1a73e8;
+  color: #ffffff;
+}
+
+.codexia-editor .ProseMirror th[data-header-bg="clear"] {
+  background-color: transparent !important;
+  color: #0f172a !important;
+}
+
+.dark .codexia-editor .ProseMirror th[data-header-bg="clear"] {
+  background-color: transparent !important;
+  color: #f1f5f9 !important;
+}
+
+.codexia-editor .ProseMirror tr:nth-child(even) td {
+  background-color: rgba(248, 250, 252, 0.65);
+}
+
+.dark .codexia-editor .ProseMirror tr:nth-child(even) td {
+  background-color: rgba(22, 27, 34, 0.55);
+}
+
+.codexia-editor .ProseMirror .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(26, 115, 232, 0.18);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.codexia-editor .ProseMirror .column-resize-handle {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background-color: #1a73e8;
+  pointer-events: none;
+}
+
+/* AI markdown preview rendering */
+.codexia-ai-prose table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.codexia-ai-prose th {
+  background-color: #1a73e8;
+  color: #ffffff;
+  font-weight: 600;
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #155ec2;
+}
+
+.codexia-ai-prose td {
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #cbd5e1;
+}
+
+.dark .codexia-ai-prose td {
+  border-color: #30363d;
+}
+
+.codexia-ai-prose h1,
+.codexia-ai-prose h2,
+.codexia-ai-prose h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin-top: 0.9rem;
+  margin-bottom: 0.35rem;
+}
+
+.codexia-ai-prose ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+  margin: 0.45rem 0;
+}
+
+.codexia-ai-prose ol {
+  list-style: decimal;
+  padding-left: 1.25rem;
+  margin: 0.45rem 0;
+}
+
+.codexia-ai-prose p + p {
+  margin-top: 0.55rem;
+}
+
+.codexia-ai-prose blockquote {
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  margin: 0.65rem 0;
+}
+
+.dark .codexia-ai-prose blockquote {
+  border-color: #30363d;
+  background-color: #161b22;
+}

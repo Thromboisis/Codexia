@@ -1,0 +1,1267 @@
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import Table from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import Placeholder from '@tiptap/extension-placeholder';
+import TextAlign from '@tiptap/extension-text-align';
+import Underline from '@tiptap/extension-underline';
+import Highlight from '@tiptap/extension-highlight';
+import Color from '@tiptap/extension-color';
+import TextStyle from '@tiptap/extension-text-style';
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Bold,
+  Check,
+  Code,
+  Columns3,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Loader2,
+  Merge,
+  MessageSquareQuote,
+  Minus,
+  Plus,
+  Rows3,
+  Sparkles,
+  Split,
+  Strikethrough,
+  Table as TableIcon,
+  Trash2,
+  Underline as UnderlineIcon,
+  X,
+} from 'lucide-react';
+import {
+  applyTableHeaderColor,
+  CalloutExtension,
+  getActiveTableHeaderColor,
+  StyledTableCell,
+  StyledTableHeader,
+  WikiLinkExtension,
+} from './tiptapExtensions';
+import { requestGeminiInlineRewrite } from '../../lib/geminiClient';
+import {
+  detectRequestedHeaderColor,
+  getBacklinks,
+  markdownToRichHtml,
+} from '../../lib/wikiUtils';
+import {
+  TABLE_HEADER_PRESETS,
+  type InlineDiffPreview,
+  type WikiPage,
+} from '../../types/wiki';
+
+export interface WikiEditorHandle {
+  insertRichHtmlAtEnd: (html: string) => void;
+  focusEditor: () => void;
+}
+
+interface WikiEditorProps {
+  page: WikiPage;
+  allPages: WikiPage[];
+  useFullWikiContext: boolean;
+  onContentChange: (html: string) => void;
+  onNavigatePage: (pageId: string) => void;
+  onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
+  onSnapshotBeforeRewrite: (summary: string) => void;
+}
+
+interface FloatingPos {
+  top: number;
+  left: number;
+}
+
+interface TriggerMenuState {
+  type: 'slash' | 'wikilink';
+  query: string;
+  rangeFrom: number;
+  rangeTo: number;
+  pos: FloatingPos;
+}
+
+interface SlashCommandItem {
+  id: string;
+  label: string;
+  description: string;
+  keywords: string;
+  icon: React.ReactNode;
+  run: (editor: NonNullable<ReturnType<typeof useEditor>>) => void;
+}
+
+const QUICK_AI_PROMPTS = [
+  'Expand with rich lore details',
+  'Turn into a blue-header comparison table',
+  'Tighten and polish prose',
+  'Convert into structured bullet points',
+];
+
+export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function WikiEditor(
+  {
+    page,
+    allPages,
+    useFullWikiContext,
+    onContentChange,
+    onNavigatePage,
+    onQuickCreateLinkedPage,
+    onSnapshotBeforeRewrite,
+  },
+  ref
+) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const lastPageIdRef = useRef<string>(page.id);
+  const lastAppliedHtmlRef = useRef<string>(page.contentHtml);
+  const onContentChangeRef = useRef(onContentChange);
+  onContentChangeRef.current = onContentChange;
+
+  const [inTable, setInTable] = useState(false);
+  const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
+  const [selectionBarPos, setSelectionBarPos] = useState<FloatingPos | null>(null);
+  const [triggerMenu, setTriggerMenu] = useState<TriggerMenuState | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+
+  // Inline "Ask Gemini" state
+  const [inlinePromptOpen, setInlinePromptOpen] = useState(false);
+  const [inlineSelectionRange, setInlineSelectionRange] = useState<{
+    from: number;
+    to: number;
+    text: string;
+  } | null>(null);
+  const [inlineInstruction, setInlineInstruction] = useState('');
+  const [inlineLoading, setInlineLoading] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
+
+  const slashCommands: SlashCommandItem[] = useMemo(
+    () => [
+      {
+        id: 'h1',
+        label: 'Heading 1',
+        description: 'Large section title',
+        keywords: 'h1 heading title large',
+        icon: <Heading1 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
+      },
+      {
+        id: 'h2',
+        label: 'Heading 2',
+        description: 'Subsection heading with rule',
+        keywords: 'h2 heading subheading section',
+        icon: <Heading2 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
+      },
+      {
+        id: 'h3',
+        label: 'Heading 3',
+        description: 'Compact minor heading',
+        keywords: 'h3 heading small',
+        icon: <Heading3 className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
+      },
+      {
+        id: 'callout',
+        label: 'Callout Box',
+        description: 'Highlighted lore note or sidebar box',
+        keywords: 'callout note box lore quote tip',
+        icon: <MessageSquareQuote className="w-4 h-4" />,
+        run: (ed) =>
+          ed
+            .chain()
+            .focus()
+            .insertContent({
+              type: 'callout',
+              content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
+            })
+            .run(),
+      },
+      {
+        id: 'table',
+        label: 'Styled Table',
+        description: '3×3 table with royal-blue header row',
+        keywords: 'table grid matrix chart columns rows blue',
+        icon: <TableIcon className="w-4 h-4" />,
+        run: (ed) => {
+          ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+          applyTableHeaderColor(ed, '#1a73e8');
+        },
+      },
+      {
+        id: 'bullet',
+        label: 'Bullet List',
+        description: 'Unordered list of lore points',
+        keywords: 'bullet list ul points',
+        icon: <List className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleBulletList().run(),
+      },
+      {
+        id: 'ordered',
+        label: 'Numbered List',
+        description: 'Sequential steps or timeline entries',
+        keywords: 'numbered ordered ol list steps',
+        icon: <ListOrdered className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleOrderedList().run(),
+      },
+      {
+        id: 'divider',
+        label: 'Divider',
+        description: 'Subtle horizontal section line',
+        keywords: 'divider hr line separator rule',
+        icon: <Minus className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().setHorizontalRule().run(),
+      },
+      {
+        id: 'code',
+        label: 'Code / Formula Block',
+        description: 'Monospace block for mechanics or stats',
+        keywords: 'code block monospace formula rules',
+        icon: <Code className="w-4 h-4" />,
+        run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
+      },
+    ],
+    []
+  );
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+      }),
+      Underline,
+      Highlight.configure({ multicolor: true }),
+      TextStyle,
+      Color,
+      TextAlign.configure({
+        types: ['heading', 'paragraph', 'tableCell', 'tableHeader'],
+      }),
+      Table.configure({
+        resizable: true,
+      }),
+      TableRow,
+      StyledTableHeader,
+      StyledTableCell,
+      CalloutExtension,
+      WikiLinkExtension,
+      Placeholder.configure({
+        placeholder: 'Write lore here… Type "/" for blocks & tables, or "[[" to link any wiki page.',
+      }),
+    ],
+    content: page.contentHtml || '<p></p>',
+    onUpdate: ({ editor: ed }) => {
+      const html = ed.getHTML();
+      lastAppliedHtmlRef.current = html;
+      onContentChangeRef.current(html);
+      detectTriggers(ed);
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      updateContextualUi(ed);
+      detectTriggers(ed);
+    },
+    editorProps: {
+      handleClick: (_view, _pos, event) => {
+        const target = event.target as HTMLElement | null;
+        const linkEl = target?.closest?.('[data-wiki-link]') as HTMLElement | null;
+        if (linkEl) {
+          const targetPageId = linkEl.getAttribute('data-page-id');
+          if (targetPageId) {
+            event.preventDefault();
+            onNavigatePage(targetPageId);
+            return true;
+          }
+        }
+        return false;
+      },
+    },
+  });
+
+  const getRelativeCoords = useCallback(
+    (pos: number): FloatingPos | null => {
+      if (!editor || !containerRef.current) return null;
+      try {
+        const coords = editor.view.coordsAtPos(pos);
+        const rect = containerRef.current.getBoundingClientRect();
+        return {
+          top: coords.bottom - rect.top + 8,
+          left: Math.max(8, Math.min(rect.width - 280, coords.left - rect.left)),
+        };
+      } catch {
+        return null;
+      }
+    },
+    [editor]
+  );
+
+  const updateContextualUi = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      const tableActive = ed.isActive('table');
+      setInTable(tableActive);
+      if (tableActive) {
+        setActiveHeaderBg(getActiveTableHeaderColor(ed));
+      }
+
+      const { from, to, empty } = ed.state.selection;
+      if (!empty && to - from > 0 && containerRef.current) {
+        const selectedText = ed.state.doc.textBetween(from, to, ' ').trim();
+        if (selectedText.length > 0) {
+          try {
+            const startCoords = ed.view.coordsAtPos(from);
+            const endCoords = ed.view.coordsAtPos(to);
+            const rect = containerRef.current.getBoundingClientRect();
+            const centerX = (startCoords.left + endCoords.right) / 2 - rect.left;
+            const topY = Math.min(startCoords.top, endCoords.top) - rect.top - 52;
+            setSelectionBarPos({
+              top: Math.max(8, topY),
+              left: Math.max(12, Math.min(rect.width - 390, centerX - 185)),
+            });
+            return;
+          } catch {
+            // fallback hide
+          }
+        }
+      }
+      if (!inlinePromptOpen) {
+        setSelectionBarPos(null);
+      }
+    },
+    [inlinePromptOpen]
+  );
+
+  const detectTriggers = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      const { selection } = ed.state;
+      if (!selection.empty) {
+        setTriggerMenu(null);
+        return;
+      }
+      const { $from } = selection;
+      const parentText = $from.parent.textBetween(0, $from.parentOffset, '\uFFFC', '\uFFFC');
+
+      // Check `[[` internal wiki link trigger first
+      const wikiMatch = parentText.match(/\[\[([^\[\]\n]{0,60})$/);
+      if (wikiMatch) {
+        const query = wikiMatch[1];
+        const rangeFrom = selection.from - wikiMatch[0].length;
+        const pos = getRelativeCoords(selection.from);
+        if (pos) {
+          setTriggerMenu({
+            type: 'wikilink',
+            query,
+            rangeFrom,
+            rangeTo: selection.from,
+            pos,
+          });
+          setSelectedIndex(0);
+          return;
+        }
+      }
+
+      // Check `/` slash command trigger (start of block or after space)
+      const slashMatch = parentText.match(/(?:^|\s)\/([a-zA-Z0-9 ]{0,24})$/);
+      if (slashMatch) {
+        const query = slashMatch[1];
+        const slashTokenLen = query.length + 1;
+        const rangeFrom = selection.from - slashTokenLen;
+        const pos = getRelativeCoords(selection.from);
+        if (pos) {
+          setTriggerMenu({
+            type: 'slash',
+            query,
+            rangeFrom,
+            rangeTo: selection.from,
+            pos,
+          });
+          setSelectedIndex(0);
+          return;
+        }
+      }
+
+      setTriggerMenu(null);
+    },
+    [getRelativeCoords]
+  );
+
+  // Sync editor content when switching pages or when cloud update arrives from another device
+  useEffect(() => {
+    if (!editor) return;
+    const switchedPage = lastPageIdRef.current !== page.id;
+    const remoteChanged = page.contentHtml !== lastAppliedHtmlRef.current;
+
+    if (switchedPage) {
+      lastPageIdRef.current = page.id;
+      lastAppliedHtmlRef.current = page.contentHtml;
+      editor.commands.setContent(page.contentHtml || '<p></p>', false);
+      setTriggerMenu(null);
+      setSelectionBarPos(null);
+      setInlinePromptOpen(false);
+      setDiffPreview(null);
+      setInTable(false);
+    } else if (remoteChanged && !editor.isFocused) {
+      lastAppliedHtmlRef.current = page.contentHtml;
+      editor.commands.setContent(page.contentHtml || '<p></p>', false);
+    }
+  }, [editor, page.id, page.contentHtml]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      insertRichHtmlAtEnd: (html: string) => {
+        if (!editor) return;
+        editor.chain().focus('end').insertContent(html).run();
+      },
+      focusEditor: () => {
+        editor?.commands.focus();
+      },
+    }),
+    [editor]
+  );
+
+  const filteredSlashCommands = useMemo(() => {
+    if (!triggerMenu || triggerMenu.type !== 'slash') return [];
+    const q = triggerMenu.query.trim().toLowerCase();
+    if (!q) return slashCommands;
+    return slashCommands.filter(
+      (cmd) =>
+        cmd.label.toLowerCase().includes(q) ||
+        cmd.description.toLowerCase().includes(q) ||
+        cmd.keywords.includes(q)
+    );
+  }, [slashCommands, triggerMenu]);
+
+  const filteredWikiPages = useMemo(() => {
+    if (!triggerMenu || triggerMenu.type !== 'wikilink') return [];
+    const q = triggerMenu.query.trim().toLowerCase();
+    return allPages
+      .filter((p) => p.id !== page.id)
+      .filter((p) => !q || p.title.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [allPages, page.id, triggerMenu]);
+
+  const executeSlashCommand = useCallback(
+    (cmd: SlashCommandItem) => {
+      if (!editor || !triggerMenu) return;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: triggerMenu.rangeFrom, to: triggerMenu.rangeTo })
+        .run();
+      cmd.run(editor);
+      setTriggerMenu(null);
+    },
+    [editor, triggerMenu]
+  );
+
+  const insertWikiLink = useCallback(
+    (targetPage: WikiPage) => {
+      if (!editor || !triggerMenu) return;
+      editor
+        .chain()
+        .focus()
+        .deleteRange({ from: triggerMenu.rangeFrom, to: triggerMenu.rangeTo })
+        .insertContent([
+          {
+            type: 'wikiLink',
+            attrs: { pageId: targetPage.id, label: targetPage.title },
+          },
+          { type: 'text', text: ' ' },
+        ])
+        .run();
+      setTriggerMenu(null);
+    },
+    [editor, triggerMenu]
+  );
+
+  const handleCreateAndInsertWikiLink = useCallback(
+    async (title: string) => {
+      const cleanTitle = title.trim();
+      if (!cleanTitle) return;
+      const created = await onQuickCreateLinkedPage(cleanTitle);
+      if (created) {
+        insertWikiLink(created);
+      }
+    },
+    [insertWikiLink, onQuickCreateLinkedPage]
+  );
+
+  // Keyboard navigation for `/` slash commands and `[[` wiki link autocomplete
+  useEffect(() => {
+    if (!triggerMenu) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const totalItems =
+        triggerMenu.type === 'slash'
+          ? filteredSlashCommands.length
+          : filteredWikiPages.length + (triggerMenu.query.trim().length > 0 ? 1 : 0);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTriggerMenu(null);
+        return;
+      }
+      if (totalItems === 0) return;
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev + 1) % totalItems);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSelectedIndex((prev) => (prev - 1 + totalItems) % totalItems);
+      } else if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        if (triggerMenu.type === 'slash') {
+          const item = filteredSlashCommands[selectedIndex];
+          if (item) executeSlashCommand(item);
+        } else {
+          if (selectedIndex < filteredWikiPages.length) {
+            insertWikiLink(filteredWikiPages[selectedIndex]);
+          } else if (triggerMenu.query.trim()) {
+            void handleCreateAndInsertWikiLink(triggerMenu.query.trim());
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [
+    triggerMenu,
+    filteredSlashCommands,
+    filteredWikiPages,
+    selectedIndex,
+    executeSlashCommand,
+    insertWikiLink,
+    handleCreateAndInsertWikiLink,
+  ]);
+
+  const openInlineAskGemini = () => {
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
+    if (!selectedText) return;
+    setInlineSelectionRange({ from, to, text: selectedText });
+    setInlinePromptOpen(true);
+    setInlineInstruction('');
+    setInlineError(null);
+    setDiffPreview(null);
+  };
+
+  const runInlineGemini = async (customPrompt?: string) => {
+    const promptToRun = (customPrompt ?? inlineInstruction).trim();
+    if (!promptToRun || !inlineSelectionRange) return;
+    setInlineLoading(true);
+    setInlineError(null);
+    try {
+      const rewrittenMarkdown = await requestGeminiInlineRewrite({
+        selectedText: inlineSelectionRange.text,
+        instruction: promptToRun,
+        currentPage: page,
+        allPages,
+        useFullWikiContext,
+      });
+      const headerColor = detectRequestedHeaderColor(promptToRun);
+      const rewrittenHtml = markdownToRichHtml(rewrittenMarkdown, allPages, headerColor);
+      setDiffPreview({
+        originalText: inlineSelectionRange.text,
+        rewrittenMarkdown,
+        rewrittenHtml,
+        instruction: promptToRun,
+        from: inlineSelectionRange.from,
+        to: inlineSelectionRange.to,
+      });
+    } catch (err) {
+      setInlineError(err instanceof Error ? err.message : 'Failed to reach Gemini.');
+    } finally {
+      setInlineLoading(false);
+    }
+  };
+
+  const applyDiffReplace = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI rewrite: ${diffPreview.instruction.slice(0, 60)}`);
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: diffPreview.from, to: diffPreview.to })
+      .insertContentAt(diffPreview.from, diffPreview.rewrittenHtml)
+      .run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const applyDiffInsertBelow = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI insert: ${diffPreview.instruction.slice(0, 60)}`);
+    editor
+      .chain()
+      .focus()
+      .setTextSelection(diffPreview.to)
+      .insertContent(`<p></p>${diffPreview.rewrittenHtml}`)
+      .run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const backlinks = useMemo(() => getBacklinks(page.id, allPages), [page.id, allPages]);
+
+  if (!editor) return null;
+
+  return (
+    <div ref={containerRef} className="relative codexia-editor">
+      {/* Persistent Quick Insert Strip (accessible on both desktop & mobile touch) */}
+      <div className="flex flex-wrap items-center gap-1 pb-3 mb-4 border-b border-slate-200 dark:border-slate-800/90 text-xs">
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+            editor.isActive('heading', { level: 2 })
+              ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+          }`}
+          title="Heading 2"
+        >
+          <Heading2 className="w-3.5 h-3.5" />
+          <span>Heading</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            editor
+              .chain()
+              .focus()
+              .insertContent({
+                type: 'callout',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
+              })
+              .run()
+          }
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
+          title="Insert Callout Box"
+        >
+          <MessageSquareQuote className="w-3.5 h-3.5" />
+          <span>Callout</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+            applyTableHeaderColor(editor, '#1a73e8');
+            setInTable(true);
+            setActiveHeaderBg('#1a73e8');
+          }}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
+          title="Insert Styled Table"
+        >
+          <TableIcon className="w-3.5 h-3.5" />
+          <span>Table</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().toggleBulletList().run()}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+            editor.isActive('bulletList')
+              ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+          }`}
+          title="Bullet List"
+        >
+          <List className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">List</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().setHorizontalRule().run()}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
+          title="Insert Divider"
+        >
+          <Minus className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Divider</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().insertContent('[[').run()}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-[#1a73e8] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
+          title="Insert Internal Wiki Link"
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          <span>Link Page</span>
+        </button>
+
+        <span className="ml-auto hidden lg:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
+          Type <code className="font-mono">/</code> for blocks · <code className="font-mono">[[</code> to link
+        </span>
+      </div>
+
+      {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
+      {inTable && (
+        <div className="sticky top-2 z-20 mb-4 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-md shadow-sm px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          {/* Row controls */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
+              Rows
+            </span>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addRowBefore().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add row above"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addRowAfter().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add row below"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().deleteRow().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              title="Delete row"
+            >
+              <Rows3 className="w-3.5 h-3.5" />
+              <X className="w-3 h-3 -ml-1" />
+            </button>
+          </div>
+
+          {/* Column controls */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
+              Cols
+            </span>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addColumnBefore().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add column left"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().addColumnAfter().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              title="Add column right"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3 -ml-1" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().deleteColumn().run()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              title="Delete column"
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              <X className="w-3 h-3 -ml-1" />
+            </button>
+          </div>
+
+          {/* Header color swatch picker */}
+          <div className="flex items-center gap-1.5 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Header
+            </span>
+            {TABLE_HEADER_PRESETS.map((preset) => {
+              const isSelected = activeHeaderBg === preset.bg;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    applyTableHeaderColor(editor, preset.bg);
+                    setActiveHeaderBg(preset.bg);
+                  }}
+                  title={`Header color: ${preset.label}`}
+                  aria-label={`Set table header color to ${preset.label}`}
+                  className={`w-6 h-6 rounded-full flex items-center justify-center transition-transform hover:scale-110 ${preset.swatchClass} ${
+                    isSelected
+                      ? 'ring-2 ring-offset-2 ring-[#1a73e8] dark:ring-offset-[#161b22]'
+                      : ''
+                  }`}
+                >
+                  {isSelected && (
+                    <Check
+                      className={`w-3.5 h-3.5 ${
+                        preset.bg === 'clear'
+                          ? 'text-slate-700 dark:text-slate-200'
+                          : 'text-white'
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Merge / Split cells */}
+          <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().mergeCells().run()}
+              disabled={!editor.can().mergeCells()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              title="Merge selected cells"
+            >
+              <Merge className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Merge</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().splitCell().run()}
+              disabled={!editor.can().splitCell()}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              title="Split merged cell"
+            >
+              <Split className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Split</span>
+            </button>
+          </div>
+
+          {/* Text alignment */}
+          <div className="flex items-center gap-0.5 pr-2 border-r border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('left').run()}
+              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'left' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Left"
+            >
+              <AlignLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('center').run()}
+              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'center' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Center"
+            >
+              <AlignCenter className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => editor.chain().focus().setTextAlign('right').run()}
+              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+                editor.isActive({ textAlign: 'right' })
+                  ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Align Right"
+            >
+              <AlignRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Delete Table */}
+          <button
+            type="button"
+            onClick={() => {
+              editor.chain().focus().deleteTable().run();
+              setInTable(false);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 min-h-[34px] whitespace-nowrap"
+            title="Delete entire table"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Delete Table</span>
+          </button>
+        </div>
+      )}
+
+      {/* Floating Text-Selection Formatting Toolbar + "Ask Gemini" Button */}
+      {selectionBarPos && !inlinePromptOpen && (
+        <div
+          style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute z-30 flex items-center gap-0.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-lg px-1.5 py-1"
+        >
+          <button
+            type="button"
+            onClick={openInlineAskGemini}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Ask Gemini</span>
+          </button>
+
+          <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('bold')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Bold"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('italic')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Italic"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('underline')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Underline"
+          >
+            <UnderlineIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('strike')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Strikethrough"
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleCode().run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('code')
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Inline Code"
+          >
+            <Code className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            className={`p-1.5 rounded-md ${
+              editor.isActive('heading', { level: 2 })
+                ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Heading 2"
+          >
+            <Heading2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Inline "Ask Gemini" Rewrite / Expand Modal Bar + Diff Preview */}
+      {inlinePromptOpen && inlineSelectionRange && (
+        <div className="mb-5 rounded-xl border border-[#1a73e8]/40 bg-slate-50 dark:bg-[#161b22] p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400" />
+              <span>Ask Gemini — Inline Co-Writer</span>
+              <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                · {useFullWikiContext ? 'Full-wiki context active' : 'Current page only'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setInlinePromptOpen(false);
+                setDiffPreview(null);
+                setInlineError(null);
+              }}
+              className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+              aria-label="Close inline Gemini panel"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {!diffPreview ? (
+            <>
+              <div className="text-xs text-slate-500 dark:text-slate-400 mb-2.5 line-clamp-2 italic">
+                Selected: “{inlineSelectionRange.text}”
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 mb-2.5">
+                <input
+                  type="text"
+                  value={inlineInstruction}
+                  onChange={(e) => setInlineInstruction(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !inlineLoading) {
+                      e.preventDefault();
+                      void runInlineGemini();
+                    }
+                  }}
+                  placeholder='e.g., "Turn this into a blue-header comparison table" or "Expand with lore details"'
+                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  disabled={inlineLoading || !inlineInstruction.trim()}
+                  onClick={() => void runInlineGemini()}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+                >
+                  {inlineLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Drafting…</span>
+                    </>
+                  ) : (
+                    <span>Generate</span>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_AI_PROMPTS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={inlineLoading}
+                    onClick={() => {
+                      setInlineInstruction(preset);
+                      void runInlineGemini(preset);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-700 dark:text-slate-300 hover:border-[#1a73e8] hover:text-[#1a73e8] dark:hover:text-blue-400 transition-colors"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              {inlineError && (
+                <p className="mt-3 text-xs text-red-600 dark:text-red-400">{inlineError}</p>
+              )}
+            </>
+          ) : (
+            /* Diff Preview with Replace & Insert Below */
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
+                  <div className="text-xs font-semibold text-red-700 dark:text-red-400 mb-1.5">
+                    Original Selection
+                  </div>
+                  <div className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                    {diffPreview.originalText}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
+                    Proposed Gemini Output
+                  </div>
+                  <div
+                    className="codexia-ai-prose text-xs text-slate-800 dark:text-slate-200 leading-relaxed max-h-56 overflow-y-auto"
+                    dangerouslySetInnerHTML={{ __html: diffPreview.rewrittenHtml }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDiffPreview(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[38px]"
+                >
+                  Try Another Prompt
+                </button>
+                <button
+                  type="button"
+                  onClick={applyDiffInsertBelow}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0d1117] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[38px]"
+                >
+                  Insert Below
+                </button>
+                <button
+                  type="button"
+                  onClick={applyDiffReplace}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] rounded-lg transition-colors min-h-[38px]"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Replace Selection</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main TipTap WYSIWYG Canvas */}
+      <EditorContent editor={editor} />
+
+      {/* `/` Slash Command Dropdown */}
+      {triggerMenu?.type === 'slash' && (
+        <div
+          style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
+          className="absolute z-40 w-72 max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            Insert Block
+          </div>
+          {filteredSlashCommands.length === 0 ? (
+            <div className="px-2.5 py-3 text-xs text-slate-500">No matching block commands</div>
+          ) : (
+            filteredSlashCommands.map((cmd, idx) => (
+              <button
+                key={cmd.id}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  executeSlashCommand(cmd);
+                }}
+                className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                  idx === selectedIndex
+                    ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                }`}
+              >
+                <span className="shrink-0 opacity-85">{cmd.icon}</span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold truncate">{cmd.label}</span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {cmd.description}
+                  </span>
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* `[[` Internal Wiki Link Autocomplete Dropdown */}
+      {triggerMenu?.type === 'wikilink' && (
+        <div
+          style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
+          className="absolute z-40 w-72 max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+            Link to Wiki Page
+          </div>
+          {filteredWikiPages.map((p, idx) => (
+            <button
+              key={p.id}
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                insertWikiLink(p);
+              }}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors ${
+                idx === selectedIndex
+                  ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+              }`}
+            >
+              <span className="text-sm shrink-0">{p.icon || '📄'}</span>
+              <span className="text-xs font-medium truncate">{p.title}</span>
+            </button>
+          ))}
+          {triggerMenu.query.trim().length > 0 && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                void handleCreateAndInsertWikiLink(triggerMenu.query.trim());
+              }}
+              className={`w-full flex items-center gap-2 px-2.5 py-2 mt-1 border-t border-slate-100 dark:border-slate-800 rounded-lg text-left text-xs font-medium transition-colors ${
+                selectedIndex === filteredWikiPages.length
+                  ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1a73e8] dark:text-blue-400'
+                  : 'text-[#1a73e8] dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Create &amp; link “{triggerMenu.query.trim()}”</span>
+            </button>
+          )}
+          {filteredWikiPages.length === 0 && !triggerMenu.query.trim() && (
+            <div className="px-2.5 py-3 text-xs text-slate-500">No other wiki pages yet</div>
+          )}
+        </div>
+      )}
+
+      {/* Backlinks Section at Bottom of Every Page */}
+      <section className="mt-14 pt-6 border-t border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Backlinks</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{backlinks.length}</span>
+          </h2>
+        </div>
+
+        {backlinks.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            No other pages link to <span className="font-medium text-slate-700 dark:text-slate-300">{page.title}</span> yet. Type{' '}
+            <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+              [[{page.title}
+            </code>{' '}
+            on another page to connect your lore.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {backlinks.map((source) => (
+              <button
+                key={source.id}
+                type="button"
+                onClick={() => onNavigatePage(source.id)}
+                className="group text-left p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#1a73e8]/60 dark:hover:border-blue-500/60 bg-slate-50/70 dark:bg-[#161b22]/70 transition-colors"
+              >
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100 group-hover:text-[#1a73e8] dark:group-hover:text-blue-400">
+                  <span>{source.icon || '📄'}</span>
+                  <span className="truncate">{source.title}</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {source.plainText || 'Empty page'}
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+});
