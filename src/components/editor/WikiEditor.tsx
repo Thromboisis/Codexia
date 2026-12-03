@@ -58,7 +58,7 @@ import {
   StyledTableHeader,
   WikiLinkExtension,
 } from './tiptapExtensions';
-import { requestGeminiInlineRewrite } from '../../lib/geminiClient';
+import { requestAiInlineRewrite } from '../../lib/geminiClient';
 import {
   detectRequestedHeaderColor,
   getBacklinks,
@@ -566,25 +566,25 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     setInlineLoading(true);
     setInlineError(null);
     try {
-      const rewrittenMarkdown = await requestGeminiInlineRewrite({
+      const result = await requestAiInlineRewrite({
         selectedText: inlineSelectionRange.text,
         instruction: promptToRun,
         currentPage: page,
-        allPages,
         useFullWikiContext,
       });
       const headerColor = detectRequestedHeaderColor(promptToRun);
-      const rewrittenHtml = markdownToRichHtml(rewrittenMarkdown, allPages, headerColor);
+      const rewrittenHtml = markdownToRichHtml(result.rewrittenMarkdown, allPages, headerColor);
       setDiffPreview({
         originalText: inlineSelectionRange.text,
-        rewrittenMarkdown,
+        rewrittenMarkdown: result.rewrittenMarkdown,
         rewrittenHtml,
         instruction: promptToRun,
         from: inlineSelectionRange.from,
         to: inlineSelectionRange.to,
+        matchedSources: result.matchedSources,
       });
     } catch (err) {
-      setInlineError(err instanceof Error ? err.message : 'Failed to reach Gemini.');
+      setInlineError(err instanceof Error ? err.message : 'Failed to reach AI provider.');
     } finally {
       setInlineLoading(false);
     }
@@ -914,7 +914,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Ask Gemini</span>
+            <span>Ask AI</span>
           </button>
 
           <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
@@ -1000,9 +1000,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
               <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400" />
-              <span>Ask Gemini — Inline Co-Writer</span>
+              <span>Ask AI — Inline Co-Writer</span>
               <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-                · {useFullWikiContext ? 'Full-wiki context active' : 'Current page only'}
+                · {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
               </span>
             </div>
             <button
@@ -1092,7 +1092,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 </div>
                 <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
                   <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
-                    Proposed Gemini Output
+                    Proposed AI Output
                   </div>
                   <div
                     className="codexia-ai-prose text-xs text-slate-800 dark:text-slate-200 leading-relaxed max-h-56 overflow-y-auto"
@@ -1100,6 +1100,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   />
                 </div>
               </div>
+
+              {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Context matched:{' '}
+                  {diffPreview.matchedSources.map((s) => s.title).join(' · ')}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button

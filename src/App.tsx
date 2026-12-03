@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   ChevronRight,
   History,
@@ -8,28 +7,24 @@ import {
   PanelLeftOpen,
   Sparkles,
 } from 'lucide-react';
-import { auth, googleProvider } from './lib/firebase';
 import {
-  createCloudPage,
-  deleteCloudPageTree,
-  ensureCloudWorkspaceSeeded,
-  loadGuestRevisions,
-  loadGuestWorkspace,
-  reorderCloudPages,
-  saveCloudRevision,
-  saveGuestRevision,
-  saveGuestWorkspace,
-  subscribeCloudPages,
-  subscribeCloudRevisions,
-  updateCloudPageContent,
-  updateCloudWorkspaceName,
+  clearSessionToken,
+  createLocalPage,
+  deleteLocalPageTree,
+  fetchLocalRevisions,
+  fetchServerConfig,
+  loadLocalWorkspace,
+  loginWithPassword,
+  reorderLocalPages,
+  saveLocalRevision,
+  switchProjectFolder,
+  updateLocalPageContent,
+  updateLocalWorkspaceName,
 } from './lib/storageService';
-import { buildStarterPages } from './lib/seedData';
 import {
   extractLinkedPageIds,
   extractPlainText,
   formatRelativeTime,
-  generateSafeId,
   getPageBreadcrumbs,
   isDescendant,
   sanitizeWikiHtml,
@@ -44,7 +39,8 @@ import {
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
 import type {
-  AuthMode,
+  ActiveAiConfigInfo,
+  AiLookupMode,
   PageKind,
   PageRevision,
   ThemeMode,
@@ -53,6 +49,7 @@ import type {
 } from './types/wiki';
 
 const THEME_STORAGE_KEY = 'codexia_theme_v1';
+const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -65,29 +62,42 @@ function getInitialTheme(): ThemeMode {
   return 'light';
 }
 
+function getInitialLookupMode(): AiLookupMode {
+  try {
+    const saved = localStorage.getItem(LOOKUP_MODE_STORAGE_KEY);
+    if (saved === 'auto' || saved === 'ask-first') return saved;
+  } catch {
+    // default ask-first
+  }
+  return 'ask-first';
+}
+
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-  const [authMode, setAuthMode] = useState<AuthMode>('loading');
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
+  const [bootState, setBootState] = useState<'loading' | 'locked' | 'ready'>('loading');
+  const [passwordProtected, setPasswordProtected] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
+  const [dataDir, setDataDir] = useState('');
+  const [dataDirLocked, setDataDirLocked] = useState(false);
+  const [aiInfo, setAiInfo] = useState<ActiveAiConfigInfo | null>(null);
   const [profile, setProfile] = useState<WorkspaceProfile | null>(null);
   const [pages, setPages] = useState<WikiPage[]>([]);
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<PageRevision[]>([]);
 
-  // Layout panels & modals
+  // Panels & modals
   const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState(true);
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
-  const [geminiPanelOpen, setGeminiPanelOpen] = useState(false);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [useFullWikiContext, setUseFullWikiContext] = useState(true);
+  const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
 
-  // Local title editing state for instant responsiveness
   const [titleDraft, setTitleDraft] = useState('');
   const editorRef = useRef<WikiEditorHandle>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -112,76 +122,81 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  // Listen to Firebase Auth state
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setFirebaseUser(user);
-        setAuthError(null);
-        setSyncError(null);
-        try {
-          const wsProfile = await ensureCloudWorkspaceSeeded(user.uid, user.displayName);
-          setProfile(wsProfile);
-          setAuthMode('firebase');
-        } catch (err) {
-          setSyncError(err instanceof Error ? err.message : 'Failed to initialize cloud workspace.');
-          setAuthMode('firebase');
-        }
-      } else {
-        setFirebaseUser(null);
-        setAuthMode((prev) => (prev === 'guest' ? 'guest' : 'signed-out'));
-      }
-    });
-    return () => unsubscribe();
+  const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
+    setLookupMode(mode);
+    try {
+      localStorage.setItem(LOOKUP_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
   }, []);
 
-  // Subscribe to real-time Cloud Firestore pages when in Firebase mode
-  useEffect(() => {
-    if (authMode !== 'firebase' || !firebaseUser) return;
-    const unsub = subscribeCloudPages(
-      firebaseUser.uid,
-      (cloudPages) => {
-        setPages(cloudPages);
-        setActivePageId((curr) => {
-          if (curr && cloudPages.some((p) => p.id === curr)) return curr;
-          const preferred = cloudPages.find((p) => p.id === 'page-major-factions');
-          return preferred?.id || cloudPages[0]?.id || null;
-        });
-      },
-      (err) => {
-        setSyncError(err.message);
-      }
-    );
-    return () => unsub();
-  }, [authMode, firebaseUser]);
+  const hydrateWorkspace = useCallback(async () => {
+    const ws = await loadLocalWorkspace();
+    setDataDir(ws.dataDir);
+    setDataDirLocked(ws.dataDirLocked);
+    setProfile(ws.profile);
+    setPages(ws.pages);
+    setAiInfo(ws.ai);
+    setActivePageId((curr) => {
+      if (curr && ws.pages.some((p) => p.id === curr)) return curr;
+      const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
+      return preferred?.id || ws.pages[0]?.id || null;
+    });
+    setBootState('ready');
+  }, []);
 
-  // Subscribe to revisions for the active page
+  // Boot: check server config & load local project folder immediately unless APP_PASSWORD is enabled
   useEffect(() => {
-    if (!activePageId) {
+    let cancelled = false;
+    (async () => {
+      try {
+        const cfg = await fetchServerConfig();
+        if (cancelled) return;
+        setPasswordProtected(cfg.passwordProtected);
+        setDataDirLocked(cfg.dataDirLocked);
+        setAiInfo(cfg.ai);
+        if (cfg.passwordProtected && !cfg.authenticated) {
+          setBootState('locked');
+          return;
+        }
+        await hydrateWorkspace();
+      } catch (err) {
+        if (!cancelled) {
+          setSaveError(err instanceof Error ? err.message : 'Failed to connect to local server.');
+          setBootState('ready');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateWorkspace]);
+
+  // Fetch revision history from disk whenever active page changes
+  useEffect(() => {
+    if (bootState !== 'ready' || !activePageId) {
       setRevisions([]);
       return;
     }
-    if (authMode === 'guest') {
-      setRevisions(loadGuestRevisions(activePageId));
-      return;
-    }
-    if (authMode === 'firebase' && firebaseUser) {
-      const unsub = subscribeCloudRevisions(
-        firebaseUser.uid,
-        activePageId,
-        (revs) => setRevisions(revs),
-        (err) => setSyncError(err.message)
-      );
-      return () => unsub();
-    }
-  }, [authMode, firebaseUser, activePageId]);
+    let cancelled = false;
+    void fetchLocalRevisions(activePageId)
+      .then((revs) => {
+        if (!cancelled) setRevisions(revs);
+      })
+      .catch(() => {
+        if (!cancelled) setRevisions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bootState, activePageId]);
 
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) || null,
     [pages, activePageId]
   );
 
-  // Keep title input synced when switching pages
   useEffect(() => {
     setTitleDraft(activePage?.title || '');
     setEmojiPickerOpen(false);
@@ -192,62 +207,27 @@ export default function App() {
     [activePage, pages]
   );
 
-  // Enter Guest / Local Demo Mode
-  const enterGuestMode = useCallback(() => {
-    const loaded = loadGuestWorkspace();
-    setProfile(loaded.profile);
-    setPages(loaded.pages);
-    const preferred = loaded.pages.find((p) => p.id === 'page-major-factions');
-    setActivePageId(preferred?.id || loaded.pages[0]?.id || null);
-    setAuthMode('guest');
-    setAuthError(null);
-    setSyncError(null);
-  }, []);
-
-  const handleSignInWithGoogle = useCallback(async () => {
-    setSigningIn(true);
+  const handleUnlock = async (password: string) => {
+    setUnlocking(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await loginWithPassword(password);
+      await hydrateWorkspace();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-closed-by-user')) {
-        setAuthError('Sign-in window was closed before completing.');
-      } else {
-        setAuthError(msg);
-      }
+      setAuthError(err instanceof Error ? err.message : 'Incorrect password.');
     } finally {
-      setSigningIn(false);
+      setUnlocking(false);
     }
-  }, []);
+  };
 
-  const handleSignOutOrSwitch = useCallback(async () => {
-    if (authMode === 'firebase') {
-      await signOut(auth);
-      setPages([]);
-      setProfile(null);
-      setActivePageId(null);
-      setAuthMode('signed-out');
-    } else {
-      await handleSignInWithGoogle();
-    }
-  }, [authMode, handleSignInWithGoogle]);
+  const handleLockWorkspace = () => {
+    clearSessionToken();
+    setPages([]);
+    setProfile(null);
+    setActivePageId(null);
+    setBootState('locked');
+  };
 
-  // Persist Guest mode helper
-  const updateGuestPages = useCallback(
-    (updater: (prev: WikiPage[]) => WikiPage[]) => {
-      setPages((prev) => {
-        const next = updater(prev);
-        if (profile) {
-          saveGuestWorkspace(profile, next);
-        }
-        return next;
-      });
-    },
-    [profile]
-  );
-
-  // Create Page or Collection
   const handleCreatePage = useCallback(
     async (
       parentId: string,
@@ -261,8 +241,8 @@ export default function App() {
       const icon = custom?.icon || (kind === 'collection' ? '📁' : '📄');
       const contentHtml = custom?.contentHtml ?? '<p></p>';
 
-      if (authMode === 'firebase' && firebaseUser) {
-        const newId = await createCloudPage(firebaseUser.uid, {
+      try {
+        const created = await createLocalPage({
           title,
           icon,
           kind,
@@ -270,48 +250,17 @@ export default function App() {
           order: nextOrder,
           contentHtml,
         });
-        setActivePageId(newId);
-        const now = Date.now();
-        return {
-          id: newId,
-          ownerId: firebaseUser.uid,
-          title,
-          icon,
-          kind,
-          parentId,
-          order: nextOrder,
-          contentHtml: sanitizeWikiHtml(contentHtml),
-          plainText: extractPlainText(contentHtml),
-          linkedPageIds: extractLinkedPageIds(contentHtml),
-          createdAt: now,
-          updatedAt: now,
-        };
+        setPages((prev) => [...prev, created]);
+        setActivePageId(created.id);
+        return created;
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : 'Failed to create page on disk.');
+        return null;
       }
-
-      // Guest Mode
-      const now = Date.now();
-      const newPage: WikiPage = {
-        id: generateSafeId(kind === 'collection' ? 'col' : 'page'),
-        ownerId: 'guest-local',
-        title,
-        icon,
-        kind,
-        parentId,
-        order: nextOrder,
-        contentHtml: sanitizeWikiHtml(contentHtml),
-        plainText: extractPlainText(contentHtml),
-        linkedPageIds: extractLinkedPageIds(contentHtml),
-        createdAt: now,
-        updatedAt: now,
-      };
-      updateGuestPages((prev) => [...prev, newPage]);
-      setActivePageId(newPage.id);
-      return newPage;
     },
-    [authMode, firebaseUser, pages, updateGuestPages]
+    [pages]
   );
 
-  // Content Change (debounced for Cloud Firestore, immediate for local state)
   const handleContentChange = useCallback(
     (html: string) => {
       if (!activePageId) return;
@@ -319,8 +268,8 @@ export default function App() {
       const plain = extractPlainText(cleanHtml);
       const links = extractLinkedPageIds(cleanHtml);
 
-      setPages((prev) => {
-        const next = prev.map((p) =>
+      setPages((prev) =>
+        prev.map((p) =>
           p.id === activePageId
             ? {
                 ...p,
@@ -330,74 +279,52 @@ export default function App() {
                 updatedAt: Date.now(),
               }
             : p
-        );
-        if (authMode === 'guest' && profile) {
-          saveGuestWorkspace(profile, next);
-        }
-        return next;
-      });
+        )
+      );
 
-      if (authMode === 'firebase' && firebaseUser) {
-        const targetId = activePageId;
-        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(() => {
-          void updateCloudPageContent(firebaseUser.uid, targetId, { contentHtml: cleanHtml }).catch(
-            (err) => setSyncError(err instanceof Error ? err.message : String(err))
-          );
-        }, 550);
-      }
+      const targetId = activePageId;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        void updateLocalPageContent(targetId, { contentHtml: cleanHtml }).catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save page to disk.')
+        );
+      }, 450);
     },
-    [activePageId, authMode, firebaseUser, profile]
+    [activePageId]
   );
 
-  // Title Change
   const handleTitleChange = (nextTitle: string) => {
     setTitleDraft(nextTitle);
     if (!activePageId) return;
     const safeTitle = nextTitle.trim() || 'Untitled Page';
 
-    setPages((prev) => {
-      const next = prev.map((p) =>
+    setPages((prev) =>
+      prev.map((p) =>
         p.id === activePageId ? { ...p, title: safeTitle, updatedAt: Date.now() } : p
-      );
-      if (authMode === 'guest' && profile) {
-        saveGuestWorkspace(profile, next);
-      }
-      return next;
-    });
+      )
+    );
 
-    if (authMode === 'firebase' && firebaseUser) {
-      const targetId = activePageId;
-      if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
-      titleTimerRef.current = window.setTimeout(() => {
-        void updateCloudPageContent(firebaseUser.uid, targetId, { title: safeTitle }).catch(
-          (err) => setSyncError(err instanceof Error ? err.message : String(err))
-        );
-      }, 450);
-    }
+    const targetId = activePageId;
+    if (titleTimerRef.current) window.clearTimeout(titleTimerRef.current);
+    titleTimerRef.current = window.setTimeout(() => {
+      void updateLocalPageContent(targetId, { title: safeTitle }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save title to disk.')
+      );
+    }, 350);
   };
 
-  // Icon Change
   const handleIconChange = (emoji: string) => {
     if (!activePageId) return;
-    setPages((prev) => {
-      const next = prev.map((p) =>
+    setPages((prev) =>
+      prev.map((p) =>
         p.id === activePageId ? { ...p, icon: emoji, updatedAt: Date.now() } : p
-      );
-      if (authMode === 'guest' && profile) {
-        saveGuestWorkspace(profile, next);
-      }
-      return next;
-    });
-
-    if (authMode === 'firebase' && firebaseUser) {
-      void updateCloudPageContent(firebaseUser.uid, activePageId, { icon: emoji }).catch((err) =>
-        setSyncError(err instanceof Error ? err.message : String(err))
-      );
-    }
+      )
+    );
+    void updateLocalPageContent(activePageId, { icon: emoji }).catch((err) =>
+      setSaveError(err instanceof Error ? err.message : 'Failed to save icon to disk.')
+    );
   };
 
-  // Drag-and-Drop Reorder / Nest
   const handleMovePage = useCallback(
     (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => {
       if (draggedId === targetId) return;
@@ -408,7 +335,7 @@ export default function App() {
 
       let newParentId = '';
       if (position === 'inside') {
-        newParentId = targetId; // "" if dropped at root
+        newParentId = targetId;
       } else {
         const target = pages.find((p) => p.id === targetId);
         newParentId = target ? target.parentId : '';
@@ -434,30 +361,22 @@ export default function App() {
         parentId: newParentId,
         order: idx,
       }));
-
       const moveMap = new Map(moves.map((m) => [m.pageId, m]));
 
-      setPages((prev) => {
-        const next = prev.map((p) => {
+      setPages((prev) =>
+        prev.map((p) => {
           const mv = moveMap.get(p.id);
           return mv ? { ...p, parentId: mv.parentId, order: mv.order, updatedAt: Date.now() } : p;
-        });
-        if (authMode === 'guest' && profile) {
-          saveGuestWorkspace(profile, next);
-        }
-        return next;
-      });
+        })
+      );
 
-      if (authMode === 'firebase' && firebaseUser) {
-        void reorderCloudPages(firebaseUser.uid, moves).catch((err) =>
-          setSyncError(err instanceof Error ? err.message : String(err))
-        );
-      }
+      void reorderLocalPages(moves).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save page order.')
+      );
     },
-    [authMode, firebaseUser, pages, profile]
+    [pages]
   );
 
-  // Delete Page & Descendants
   const handleDeletePage = useCallback(
     (pageId: string) => {
       const toDelete = new Set<string>([pageId]);
@@ -474,52 +393,35 @@ export default function App() {
 
       const idsArr = Array.from(toDelete);
       const remaining = pages.filter((p) => !toDelete.has(p.id));
-
-      if (authMode === 'guest') {
-        updateGuestPages(() => remaining);
-      } else if (authMode === 'firebase' && firebaseUser) {
-        void deleteCloudPageTree(firebaseUser.uid, idsArr).catch((err) =>
-          setSyncError(err instanceof Error ? err.message : String(err))
-        );
-      }
-
+      setPages(remaining);
       if (activePageId && toDelete.has(activePageId)) {
         setActivePageId(remaining[0]?.id || null);
       }
+
+      void deleteLocalPageTree(pageId, idsArr).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to delete page from disk.')
+      );
     },
-    [activePageId, authMode, firebaseUser, pages, updateGuestPages]
+    [activePageId, pages]
   );
 
-  // Save Revision Snapshot
   const handleSaveSnapshot = useCallback(
     (summary: string) => {
       if (!activePage) return;
-      if (authMode === 'firebase' && firebaseUser) {
-        void saveCloudRevision(
-          firebaseUser.uid,
-          activePage.id,
-          activePage.title,
-          activePage.contentHtml,
-          summary
-        ).catch((err) => setSyncError(err instanceof Error ? err.message : String(err)));
-      } else {
-        const rev: PageRevision = {
-          id: generateSafeId('rev'),
-          pageId: activePage.id,
-          ownerId: 'guest-local',
-          title: activePage.title,
-          contentHtml: activePage.contentHtml,
-          summary,
-          createdAt: Date.now(),
-        };
-        const updatedList = saveGuestRevision(rev);
-        setRevisions(updatedList);
-      }
+      void saveLocalRevision(
+        activePage.id,
+        activePage.title,
+        activePage.contentHtml,
+        summary
+      )
+        .then((rev) => setRevisions((prev) => [rev, ...prev]))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save snapshot.')
+        );
     },
-    [activePage, authMode, firebaseUser]
+    [activePage]
   );
 
-  // Restore Revision
   const handleRestoreRevision = useCallback(
     (rev: PageRevision) => {
       if (!activePage) return;
@@ -528,8 +430,8 @@ export default function App() {
       const plain = extractPlainText(cleanHtml);
       const links = extractLinkedPageIds(cleanHtml);
 
-      setPages((prev) => {
-        const next = prev.map((p) =>
+      setPages((prev) =>
+        prev.map((p) =>
           p.id === activePage.id
             ? {
                 ...p,
@@ -540,84 +442,55 @@ export default function App() {
                 updatedAt: Date.now(),
               }
             : p
-        );
-        if (authMode === 'guest' && profile) {
-          saveGuestWorkspace(profile, next);
-        }
-        return next;
-      });
+        )
+      );
       setTitleDraft(rev.title);
 
-      if (authMode === 'firebase' && firebaseUser) {
-        void updateCloudPageContent(firebaseUser.uid, activePage.id, {
-          title: rev.title,
-          contentHtml: cleanHtml,
-        }).catch((err) => setSyncError(err instanceof Error ? err.message : String(err)));
-      }
+      void updateLocalPageContent(activePage.id, {
+        title: rev.title,
+        contentHtml: cleanHtml,
+      }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to restore revision.')
+      );
     },
-    [activePage, authMode, firebaseUser, handleSaveSnapshot, profile]
+    [activePage, handleSaveSnapshot]
   );
 
-  // Rename Workspace
-  const handleRenameWorkspace = useCallback(
-    (newName: string) => {
-      if (!profile) return;
-      const updated: WorkspaceProfile = {
-        ...profile,
-        workspaceName: newName,
-        updatedAt: Date.now(),
-      };
-      setProfile(updated);
-      if (authMode === 'guest') {
-        saveGuestWorkspace(updated, pages);
-      } else if (authMode === 'firebase' && firebaseUser) {
-        void updateCloudWorkspaceName(firebaseUser.uid, newName).catch((err) =>
-          setSyncError(err instanceof Error ? err.message : String(err))
-        );
-      }
-    },
-    [authMode, firebaseUser, pages, profile]
-  );
-
-  // Reset Guest Demo Data
-  const handleResetGuestDemo = useCallback(() => {
-    const now = Date.now();
-    const freshProfile: WorkspaceProfile = {
-      ownerId: 'guest-local',
-      workspaceName: 'Aethelgard Codex',
-      seeded: true,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const freshPages: WikiPage[] = buildStarterPages('guest-local').map((p) => ({
-      ...p,
-      createdAt: now,
-      updatedAt: now,
-    }));
-    saveGuestWorkspace(freshProfile, freshPages);
-    setProfile(freshProfile);
-    setPages(freshPages);
-    setActivePageId('page-major-factions');
+  const handleRenameWorkspace = useCallback((newName: string) => {
+    void updateLocalWorkspaceName(newName)
+      .then((updated) => setProfile(updated))
+      .catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to rename workspace.')
+      );
   }, []);
 
-  // Loading auth state
-  if (authMode === 'loading') {
+  const handleChangeProjectFolder = useCallback(
+    async (targetDir: string, copyExistingData: boolean) => {
+      const res = await switchProjectFolder({ targetDir, copyExistingData });
+      setDataDir(res.dataDir);
+      setProfile(res.profile);
+      setPages(res.pages);
+      const preferred = res.pages.find((p) => p.id === 'page-major-factions');
+      setActivePageId(preferred?.id || res.pages[0]?.id || null);
+    },
+    []
+  );
+
+  if (bootState === 'loading') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0d1117] text-slate-600 dark:text-slate-300 text-sm">
-        Loading Codexia…
+        Loading local wiki…
       </div>
     );
   }
 
-  // Login / Welcome Screen
-  if (authMode === 'signed-out') {
+  if (bootState === 'locked') {
     return (
       <LoginScreen
         theme={theme}
         onToggleTheme={toggleTheme}
-        onSignInWithGoogle={() => void handleSignInWithGoogle()}
-        onEnterGuestMode={enterGuestMode}
-        signingIn={signingIn}
+        onUnlock={handleUnlock}
+        unlocking={unlocking}
         authError={authError}
       />
     );
@@ -629,12 +502,11 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100">
-      {/* Left Collapsible Navigation Sidebar */}
       {(sidebarDesktopOpen || sidebarMobileOpen) && (
         <Sidebar
           workspaceName={profile?.workspaceName || 'Codexia'}
-          authMode={authMode}
-          userDisplayName={firebaseUser?.displayName || firebaseUser?.email}
+          dataDir={dataDir}
+          passwordProtected={passwordProtected}
           pages={pages}
           activePageId={activePageId}
           theme={theme}
@@ -648,16 +520,13 @@ export default function App() {
           onMovePage={handleMovePage}
           onToggleTheme={toggleTheme}
           onOpenSettings={() => setSettingsModalOpen(true)}
-          onSignOutOrSwitchToGoogle={() => void handleSignOutOrSwitch()}
+          onLockWorkspace={handleLockWorkspace}
         />
       )}
 
-      {/* Center Editor Viewport */}
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        {/* Clean Contextual Top Workspace Bar */}
         <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-4 bg-white dark:bg-[#0d1117]">
           <div className="flex items-center gap-2 min-w-0">
-            {/* Mobile Sidebar Trigger */}
             <button
               type="button"
               onClick={() => setSidebarMobileOpen(true)}
@@ -667,7 +536,6 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            {/* Desktop Sidebar Collapse Toggle */}
             <button
               type="button"
               onClick={() => setSidebarDesktopOpen((v) => !v)}
@@ -682,7 +550,6 @@ export default function App() {
               )}
             </button>
 
-            {/* Breadcrumbs */}
             <nav
               aria-label="Breadcrumb"
               className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden"
@@ -707,7 +574,6 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Right Primary Actions */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -722,26 +588,25 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setGeminiPanelOpen((v) => !v)}
+              onClick={() => setAiPanelOpen((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
-                geminiPanelOpen
+                aiPanelOpen
                   ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                   : 'bg-[#1a73e8] hover:bg-[#155ec2] text-white'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Gemini AI</span>
+              <span>AI Co-Writer</span>
             </button>
           </div>
         </header>
 
-        {/* Sync error banner if Firestore reports an issue */}
-        {syncError && (
+        {saveError && (
           <div className="px-5 py-2.5 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-900/60 flex items-center justify-between gap-3 text-xs text-red-700 dark:text-red-300">
-            <span className="truncate">{syncError}</span>
+            <span className="truncate">{saveError}</span>
             <button
               type="button"
-              onClick={() => setSyncError(null)}
+              onClick={() => setSaveError(null)}
               className="font-semibold underline shrink-0"
             >
               Dismiss
@@ -749,11 +614,9 @@ export default function App() {
           </div>
         )}
 
-        {/* Scrollable Editorial Page Canvas */}
         <main className="flex-1 overflow-y-auto px-4 sm:px-8 lg:px-12 py-8 sm:py-10">
           {activePage ? (
             <div className="max-w-4xl mx-auto pb-24">
-              {/* Page Icon + Editable Display Title */}
               <div className="mb-6">
                 <div className="flex items-start gap-3">
                   <div className="relative shrink-0">
@@ -789,16 +652,15 @@ export default function App() {
                       <span className="font-mono tabular-nums">{wordCount} words</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        Updated {formatRelativeTime(activePage.updatedAt)}
+                        Saved {formatRelativeTime(activePage.updatedAt)}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>{authMode === 'firebase' ? 'Synced to Cloud' : 'Saved Locally'}</span>
+                      <span>Local Project Folder</span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Rich TipTap Block & Table Editor */}
               <WikiEditor
                 ref={editorRef}
                 page={activePage}
@@ -838,16 +700,19 @@ export default function App() {
         </main>
       </div>
 
-      {/* Collapsible Right-Hand Gemini AI Co-Writer Side Panel */}
       <GeminiPanel
-        open={geminiPanelOpen}
-        onClose={() => setGeminiPanelOpen(false)}
+        open={aiPanelOpen}
+        onClose={() => setAiPanelOpen(false)}
         currentPage={activePage}
         allPages={pages}
+        aiInfo={aiInfo}
         useFullWikiContext={useFullWikiContext}
         onToggleFullWikiContext={setUseFullWikiContext}
+        lookupMode={lookupMode}
+        onChangeLookupMode={handleChangeLookupMode}
+        onNavigatePage={(targetId) => setActivePageId(targetId)}
         onInsertIntoCurrentPage={(richHtml) => {
-          handleSaveSnapshot('Before inserting Gemini draft');
+          handleSaveSnapshot('Before inserting AI draft');
           editorRef.current?.insertRichHtmlAtEnd(richHtml);
         }}
         onCreatePageFromAi={async ({ title, icon, parentId, contentHtml }) => {
@@ -855,20 +720,18 @@ export default function App() {
         }}
       />
 
-      {/* Mobile Floating Gemini AI Button (when panel is closed) */}
-      {!geminiPanelOpen && (
+      {!aiPanelOpen && (
         <button
           type="button"
-          onClick={() => setGeminiPanelOpen(true)}
+          onClick={() => setAiPanelOpen(true)}
           className="fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#1a73e8] hover:bg-[#155ec2] text-white text-xs font-semibold shadow-lg min-h-[46px]"
-          aria-label="Open Gemini AI Co-Writer"
+          aria-label="Open AI Co-Writer"
         >
           <Sparkles className="w-4 h-4" />
-          <span>Gemini AI</span>
+          <span>AI Co-Writer</span>
         </button>
       )}
 
-      {/* Modals */}
       <RevisionHistoryModal
         open={historyModalOpen}
         onClose={() => setHistoryModalOpen(false)}
@@ -882,12 +745,15 @@ export default function App() {
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
         workspaceName={profile?.workspaceName || 'Codexia'}
+        dataDir={dataDir}
+        dataDirLocked={dataDirLocked}
+        passwordProtected={passwordProtected}
+        aiInfo={aiInfo}
         onRenameWorkspace={handleRenameWorkspace}
+        onChangeProjectFolder={handleChangeProjectFolder}
         theme={theme}
         onToggleTheme={toggleTheme}
-        authMode={authMode}
         pages={pages}
-        onResetGuestDemo={authMode === 'guest' ? handleResetGuestDemo : undefined}
       />
     </div>
   );

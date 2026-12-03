@@ -3,11 +3,11 @@ import {
   BookOpen,
   ChevronDown,
   ChevronRight,
-  Cloud,
   FilePlus2,
+  FolderOpen,
   FolderPlus,
   GripVertical,
-  LogOut,
+  Lock,
   Moon,
   Plus,
   Search,
@@ -17,12 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { buildPageTree, isDescendant } from '../lib/wikiUtils';
-import type { AuthMode, PageKind, ThemeMode, WikiPage, WikiTreeNode } from '../types/wiki';
+import type { PageKind, ThemeMode, WikiPage, WikiTreeNode } from '../types/wiki';
 
 interface SidebarProps {
   workspaceName: string;
-  authMode: AuthMode;
-  userDisplayName?: string | null;
+  dataDir: string;
+  passwordProtected: boolean;
   pages: WikiPage[];
   activePageId: string | null;
   theme: ThemeMode;
@@ -34,13 +34,20 @@ interface SidebarProps {
   onMovePage: (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
-  onSignOutOrSwitchToGoogle: () => void;
+  onLockWorkspace: () => void;
+}
+
+function getShortFolderLabel(fullPath: string): string {
+  if (!fullPath) return 'Local Folder';
+  const parts = fullPath.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return fullPath;
+  return `…/${parts.slice(-2).join('/')}`;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   workspaceName,
-  authMode,
-  userDisplayName,
+  dataDir,
+  passwordProtected,
   pages,
   activePageId,
   theme,
@@ -52,7 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onMovePage,
   onToggleTheme,
   onOpenSettings,
-  onSignOutOrSwitchToGoogle,
+  onLockWorkspace,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
@@ -168,7 +175,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onCloseMobile();
           }}
         >
-          {/* Drop indicator lines for before/after reordering */}
           {isDropHere && dropTarget.position === 'before' && (
             <div className="absolute left-2 right-2 top-0 h-0.5 bg-[#1a73e8] rounded-full pointer-events-none" />
           )}
@@ -176,7 +182,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="absolute left-2 right-2 bottom-0 h-0.5 bg-[#1a73e8] rounded-full pointer-events-none" />
           )}
 
-          {/* Drag grip */}
           <span
             className="opacity-0 group-hover:opacity-60 text-slate-400 cursor-grab shrink-0 hidden sm:inline-flex"
             title="Drag to reorder or nest"
@@ -184,7 +189,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <GripVertical className="w-3.5 h-3.5" />
           </span>
 
-          {/* Expand/collapse toggle */}
           <button
             type="button"
             onClick={(e) => {
@@ -205,13 +209,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </button>
 
-          {/* Emoji Icon */}
           <span className="text-sm shrink-0 leading-none">{page.icon || '📄'}</span>
-
-          {/* Page Title */}
           <span className="flex-1 truncate text-[13.5px]">{page.title}</span>
 
-          {/* Quick hover actions */}
           <div
             className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0"
             onClick={(e) => e.stopPropagation()}
@@ -256,7 +256,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Recursive nested sub-pages */}
         {hasChildren && !isCollapsed && (
           <div className="mt-0.5">{children.map((child) => renderNode(child))}</div>
         )}
@@ -306,7 +305,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Tree or Live Search Results */}
+      {/* Tree or Search Results */}
       <div className="flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
         {searchQuery.trim() ? (
           <div className="space-y-1 px-1">
@@ -354,7 +353,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             {tree.map((node) => renderNode(node))}
 
-            {/* Root drop zone when dragging */}
             {draggedId && (
               <div
                 onDragOver={(e) => e.preventDefault()}
@@ -368,7 +366,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom Creation & Utility Controls */}
+      {/* Bottom Creation & Local Folder Controls */}
       <div className="p-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
         <div className="grid grid-cols-2 gap-1.5">
           <button
@@ -389,31 +387,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center justify-between pt-1">
-          <div className="min-w-0 pr-2">
-            <div className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-              {authMode === 'firebase' ? userDisplayName || 'Cloud Synced' : 'Guest Demo Mode'}
+        <div className="flex items-center justify-between pt-1 gap-1">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="min-w-0 flex-1 text-left px-1.5 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+            title={`Project folder: ${dataDir}`}
+          >
+            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+              <FolderOpen className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+              <span className="truncate font-mono text-[11px]">{getShortFolderLabel(dataDir)}</span>
             </div>
-            <button
-              type="button"
-              onClick={onSignOutOrSwitchToGoogle}
-              className="text-[11px] text-[#1a73e8] dark:text-blue-400 hover:underline inline-flex items-center gap-1 mt-0.5"
-            >
-              {authMode === 'firebase' ? (
-                <>
-                  <LogOut className="w-3 h-3" />
-                  <span>Sign out</span>
-                </>
-              ) : (
-                <>
-                  <Cloud className="w-3 h-3" />
-                  <span>Sign in to Cloud Sync</span>
-                </>
-              )}
-            </button>
-          </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              Change project folder
+            </div>
+          </button>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            {passwordProtected && (
+              <button
+                type="button"
+                onClick={onLockWorkspace}
+                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+                title="Lock workspace"
+                aria-label="Lock workspace"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleTheme}
@@ -427,8 +428,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onOpenSettings}
               className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title="Settings & Export"
-              aria-label="Open workspace settings and export"
+              title="Project Folder, AI & Export Settings"
+              aria-label="Open workspace settings"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -440,10 +441,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop persistent collapsible rail */}
       <aside className="hidden lg:block w-[272px] shrink-0 h-full">{sidebarContent}</aside>
 
-      {/* Mobile slide-over drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div

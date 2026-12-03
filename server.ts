@@ -1,128 +1,424 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import {
+  formatAiError,
+  generateAiCompletion,
+  getActiveAiInfo,
+  type AiChatTurn,
+} from './server/aiProvider';
+import {
+  buildLocalContextualWikiContext,
+  buildSummaryFirstContext,
+  parseAiLookupRequest,
+} from './server/contextualSearch';
+import { refreshAiLoreSummaries, syncLocalLoreIndex } from './server/summaryIndex';
+import {
+  createPage,
+  createRevision,
+  deletePages,
+  getActiveDataDir,
+  isDataDirLockedByEnv,
+  listDirectories,
+  listRevisions,
+  loadWorkspace,
+  reorderPages,
+  setProjectFolder,
+  updatePage,
+  updateWorkspaceName,
+} from './server/localStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const SESSION_SIGNING_KEY = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+function getConfiguredAppPassword(): string {
+  return (process.env.APP_PASSWORD || '').trim();
 }
 
-interface WikiContextEntry {
-  id: string;
-  title: string;
-  path: string;
-  kind?: string;
-  content: string;
+function isPasswordProtected(): boolean {
+  return getConfiguredAppPassword().length > 0;
 }
 
-interface ChatMessageInput {
-  role: 'user' | 'assistant';
-  content: string;
+function verifyPassword(candidate: string): boolean {
+  const expected = getConfiguredAppPassword();
+  if (!expected) return true;
+  const a = crypto.createHash('sha256').update(String(candidate || '')).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
-function buildWikiContextBlock(
-  wikiContext: WikiContextEntry[] | undefined,
-  useFullWikiContext: boolean,
-  currentPage?: { title?: string; contentText?: string }
-): string {
-  const parts: string[] = [];
-
-  if (useFullWikiContext && Array.isArray(wikiContext) && wikiContext.length > 0) {
-    const indexLines = wikiContext
-      .slice(0, 120)
-      .map((p, idx) => `${idx + 1}. ${p.path} (${p.kind === 'collection' ? 'Collection' : 'Page'})`)
-      .join('\n');
-
-    parts.push(`=== FULL WIKI INDEX (${wikiContext.length} entries) ===\n${indexLines}`);
-
-    // Fit full text or generous excerpts within a safe character budget (~90,000 chars)
-    let budget = 90000;
-    const excerptBlocks: string[] = [];
-    for (const entry of wikiContext.slice(0, 80)) {
-      const cleaned = (entry.content || '').trim();
-      if (!cleaned) continue;
-      const sliceLen = Math.min(cleaned.length, 3200, budget);
-      if (sliceLen <= 0) break;
-      const snippet = cleaned.slice(0, sliceLen) + (cleaned.length > sliceLen ? '…' : '');
-      excerptBlocks.push(`--- [${entry.path}] ---\n${snippet}`);
-      budget -= sliceLen;
-    }
-
-    if (excerptBlocks.length > 0) {
-      parts.push(`=== FULL WIKI LORE CONTENT ===\n${excerptBlocks.join('\n\n')}`);
-    }
-  }
-
-  if (currentPage?.title) {
-    const currentText = (currentPage.contentText || '').slice(0, 12000);
-    parts.push(
-      `=== CURRENTLY OPEN PAGE ===\nTitle: ${currentPage.title}\nContent:\n${currentText || '(Empty page)'}`
-    );
-  }
-
-  return parts.join('\n\n');
+function issueSessionToken(): string {
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${expiresAt}.${nonce}`;
+  const sig = crypto.createHmac('sha256', SESSION_SIGNING_KEY).update(payload).digest('hex');
+  return `${payload}.${sig}`;
 }
 
-function formatGeminiError(err: unknown): { status: number; message: string } {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('GEMINI_API_KEY is not configured')) {
-    return {
-      status: 503,
-      message: 'Gemini API key is not configured. Please check your Settings > Secrets panel.',
-    };
-  }
-  if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
-    return {
-      status: 403,
-      message: 'Gemini API key was rejected. Please verify your API key in Settings > Secrets.',
-    };
-  }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    return {
-      status: 429,
-      message: 'Gemini rate limit or quota exceeded. Please try again shortly.',
-    };
-  }
-  return {
-    status: 500,
-    message: raw || 'An unexpected error occurred while contacting Gemini.',
-  };
+function verifySessionToken(token: string | undefined): boolean {
+  if (!token) return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [expStr, nonce, sig] = parts;
+  const expiresAt = Number(expStr);
+  if (!Number.isFinite(expiresAt) || Date.now() > expiresAt) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`${expStr}.${nonce}`)
+    .digest('hex');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
-async function createServer() {
+function extractBearerToken(req: express.Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  return header.slice(7).trim();
+}
+
+function requireAppAuth(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction
+): void {
+  if (!isPasswordProtected()) {
+    next();
+    return;
+  }
+  const token = extractBearerToken(req);
+  if (!verifySessionToken(token)) {
+    res.status(401).json({ error: 'Authentication required. Please enter your workspace password.' });
+    return;
+  }
+  next();
+}
+
+export interface StartCodexiaServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  allowPortFallback?: boolean;
+}
+
+export async function startCodexiaServer(
+  options: StartCodexiaServerOptions = {}
+): Promise<{ port: number; close: () => void }> {
   const app = express();
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  // Side-panel Gemini Co-Writer chat endpoint
-  app.post('/api/gemini/chat', async (req, res) => {
+  // Public non-secret config endpoint
+  app.get('/api/config', (req, res) => {
+    const protectedMode = isPasswordProtected();
+    const authenticated = !protectedMode || verifySessionToken(extractBearerToken(req));
+    res.json({
+      passwordProtected: protectedMode,
+      authenticated,
+      dataDir: authenticated ? getActiveDataDir() : '',
+      dataDirLocked: isDataDirLockedByEnv(),
+      ai: getActiveAiInfo(),
+    });
+  });
+
+  // Optional self-hosted password unlock
+  app.post('/api/auth/login', (req, res) => {
+    if (!isPasswordProtected()) {
+      res.json({ ok: true, token: '' });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    if (!verifyPassword(String(password || ''))) {
+      res.status(401).json({ error: 'Incorrect password.' });
+      return;
+    }
+    res.json({ ok: true, token: issueSessionToken() });
+  });
+
+  // =========================================================================
+  // LOCAL FILESYSTEM WORKSPACE ROUTES
+  // =========================================================================
+  app.get('/api/workspace', requireAppAuth, (_req, res) => {
     try {
-      const { messages, currentPage, wikiContext, useFullWikiContext } = req.body as {
-        messages?: ChatMessageInput[];
-        currentPage?: { id?: string; title?: string; contentText?: string };
-        wikiContext?: WikiContextEntry[];
+      const data = loadWorkspace();
+      res.json({
+        ...data,
+        dataDirLocked: isDataDirLockedByEnv(),
+        ai: getActiveAiInfo(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load local workspace.',
+      });
+    }
+  });
+
+  app.put('/api/workspace/meta', requireAppAuth, (req, res) => {
+    try {
+      const { workspaceName } = req.body as { workspaceName?: string };
+      const profile = updateWorkspaceName(String(workspaceName || ''));
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update workspace name.',
+      });
+    }
+  });
+
+  app.get('/api/fs/browse', requireAppAuth, (req, res) => {
+    if (isDataDirLockedByEnv()) {
+      res.status(403).json({ error: 'Directory browsing is disabled while LOCK_DATA_DIR=true.' });
+      return;
+    }
+    try {
+      const dir = typeof req.query.dir === 'string' ? req.query.dir : undefined;
+      res.json(listDirectories(dir));
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to browse directory.',
+      });
+    }
+  });
+
+  app.post('/api/workspace/folder', requireAppAuth, (req, res) => {
+    try {
+      const { targetDir, copyExistingData } = req.body as {
+        targetDir?: string;
+        copyExistingData?: boolean;
+      };
+      const result = setProjectFolder({
+        targetDir: String(targetDir || ''),
+        copyExistingData: copyExistingData !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to change project folder.',
+      });
+    }
+  });
+
+  app.post('/api/pages', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        title?: string;
+        icon?: string;
+        kind?: 'collection' | 'page';
+        parentId?: string;
+        order?: number;
+        contentHtml?: string;
+        plainText?: string;
+        linkedPageIds?: string[];
+      };
+      const page = createPage({
+        id: body.id,
+        title: String(body.title || 'Untitled Page'),
+        icon: String(body.icon ?? '📄'),
+        kind: body.kind === 'collection' ? 'collection' : 'page',
+        parentId: String(body.parentId || ''),
+        order: Number(body.order) || 0,
+        contentHtml: String(body.contentHtml || '<p></p>'),
+        plainText: String(body.plainText || ''),
+        linkedPageIds: Array.isArray(body.linkedPageIds) ? body.linkedPageIds : [],
+      });
+      res.status(201).json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to create page.',
+      });
+    }
+  });
+
+  app.put('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const { pageId } = req.params;
+      const body = req.body as {
+        title?: string;
+        icon?: string;
+        contentHtml?: string;
+        plainText?: string;
+        linkedPageIds?: string[];
+      };
+      const page = updatePage(pageId, body);
+      res.json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update page.',
+      });
+    }
+  });
+
+  app.post('/api/pages/reorder', requireAppAuth, (req, res) => {
+    try {
+      const { moves } = req.body as {
+        moves?: Array<{ pageId: string; parentId: string; order: number }>;
+      };
+      if (!Array.isArray(moves)) {
+        res.status(400).json({ error: 'moves array is required.' });
+        return;
+      }
+      reorderPages(moves);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to reorder pages.',
+      });
+    }
+  });
+
+  app.delete('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const { pageId } = req.params;
+      const { descendantIds } = (req.body || {}) as { descendantIds?: string[] };
+      const allIds = Array.isArray(descendantIds) && descendantIds.length > 0
+        ? descendantIds
+        : [pageId];
+      deletePages(allIds);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete page.',
+      });
+    }
+  });
+
+  app.get('/api/pages/:pageId/revisions', requireAppAuth, (req, res) => {
+    try {
+      const revisions = listRevisions(req.params.pageId);
+      res.json({ revisions });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load revisions.',
+      });
+    }
+  });
+
+  app.post('/api/pages/:pageId/revisions', requireAppAuth, (req, res) => {
+    try {
+      const { title, contentHtml, summary } = req.body as {
+        title?: string;
+        contentHtml?: string;
+        summary?: string;
+      };
+      const revision = createRevision({
+        pageId: req.params.pageId,
+        title: String(title || 'Untitled Page'),
+        contentHtml: String(contentHtml || ''),
+        summary: String(summary || 'Saved snapshot'),
+      });
+      res.status(201).json({ revision });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save revision.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // SUMMARIZED LORE INDEX ROUTES
+  // =========================================================================
+  app.get('/api/index', requireAppAuth, (_req, res) => {
+    try {
+      const { dataDir, pages } = loadWorkspace();
+      const { status } = syncLocalLoreIndex(pages, dataDir);
+      res.json({ status });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to read lore summary index.',
+      });
+    }
+  });
+
+  app.post('/api/index/refresh', requireAppAuth, async (req, res) => {
+    try {
+      const { force } = (req.body || {}) as { force?: boolean };
+      const { dataDir, pages } = loadWorkspace();
+      const result = await refreshAiLoreSummaries({
+        pages,
+        force: Boolean(force),
+        dataDir,
+      });
+      res.json(result);
+    } catch (err) {
+      const formatted = formatAiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // =========================================================================
+  // AI-AGNOSTIC CO-WRITER ROUTES WITH SUMMARIZED INDEX + TWO-STEP LOOKUP
+  // =========================================================================
+  const buildChatSystemInstruction = (params: {
+    contextBlock: string;
+    allowLookupProtocol: boolean;
+    strictSummaryOnly?: boolean;
+  }): string => {
+    const lines = [
+      'You are the integrated AI Co-Writer inside Codexia, a local-first worldbuilding wiki.',
+      'Help the author brainstorm, expand lore, build structured tables, draft full wiki pages, and keep continuity consistent.',
+      'Guidelines:',
+      '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.',
+      '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
+      '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
+      '- Keep prose evocative, crisp, and concrete.',
+    ];
+
+    if (params.allowLookupProtocol) {
+      lines.push(
+        '',
+        'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
+        '- You currently have the FULL TEXT of the currently open page (if any) and compact SUMMARIES of all other wiki pages.',
+        '- If the summaries and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
+        '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
+        '<codexia_lookup>',
+        '{"pages": ["exact-page-id-or-title"], "reason": "One concise sentence explaining what detail you want to check in these full pages."}',
+        '</codexia_lookup>',
+        '- Never request the page marked "(OPEN NOW — FULL TEXT BELOW)" because you already have it.',
+        '- Do not include prose before or after <codexia_lookup> when requesting pages.'
+      );
+    } else if (params.strictSummaryOnly) {
+      lines.push(
+        '- The author chose to answer using only the summarized index and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
+      );
+    } else {
+      lines.push(
+        '- All requested full wiki articles have now been provided below. Do NOT output <codexia_lookup>. Give your complete final answer directly.'
+      );
+    }
+
+    if (params.contextBlock) {
+      lines.push('', params.contextBlock);
+    }
+    return lines.join('\n');
+  };
+
+  const handleAiChat: express.RequestHandler = async (req, res) => {
+    try {
+      const {
+        messages,
+        currentPageId,
+        useFullWikiContext,
+        lookupMode,
+        approvedPageIds,
+        skipLookup,
+      } = req.body as {
+        messages?: AiChatTurn[];
+        currentPageId?: string | null;
         useFullWikiContext?: boolean;
+        lookupMode?: 'ask-first' | 'auto';
+        approvedPageIds?: string[];
+        skipLookup?: boolean;
       };
 
       if (!Array.isArray(messages) || messages.length === 0) {
@@ -130,59 +426,128 @@ async function createServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-      const contextBlock = buildWikiContextBlock(
-        wikiContext,
-        Boolean(useFullWikiContext),
-        currentPage
-      );
-
-      const systemInstruction = [
-        'You are the integrated Gemini AI Co-Writer inside Codexia, a worldbuilding wiki.',
-        'Your job is to help the author brainstorm, expand lore, build structured tables, draft full wiki pages, and spot continuity contradictions across their world.',
-        'Guidelines:',
-        '- When Full-Wiki Context is provided, check existing lore carefully for names, factions, realms, dates, and rules before drafting so everything stays consistent. Explicitly flag any lore contradictions if the user asks for something that conflicts with existing pages.',
-        '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can jump to them or insert live links.',
-        '- Write in clean, well-structured Markdown (headings ##/###, bullet lists, callout blockquotes starting with "> ", and standard GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, timelines, or rosters are useful).',
-        '- Keep tone evocative, literary, and crisp—never generic filler.',
-        contextBlock ? `\n${contextBlock}` : '',
-      ].join('\n');
-
-      const conversationContents = messages.slice(-16).map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.content || '').slice(0, 16000) }],
+      const { dataDir, pages } = loadWorkspace();
+      const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
+      const effectiveLookupMode = lookupMode === 'auto' ? 'auto' : 'ask-first';
+      const trimmedMessages: AiChatTurn[] = messages.slice(-16).map((m) => ({
+        role: m.role === 'assistant' ? 'assistant' : 'user',
+        content: String(m.content || '').slice(0, 16000),
       }));
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: conversationContents,
-        config: {
-          systemInstruction,
-        },
+      const aiInfo = getActiveAiInfo();
+      const hasApprovedSelection = Array.isArray(approvedPageIds) && approvedPageIds.length > 0;
+      const otherPagesExist = pages.some((p) => p.id !== currentPageId);
+      const allowPass1Lookup =
+        Boolean(useFullWikiContext) && otherPagesExist && !hasApprovedSelection && !skipLookup;
+
+      // Pass 1 (or Pass 2 when approvedPageIds / skipLookup are explicitly sent by the user)
+      const retrieval = buildSummaryFirstContext({
+        currentPageId,
+        allPages: pages,
+        loreIndex,
+        useFullWikiContext: Boolean(useFullWikiContext),
+        requestedFullPageIds: hasApprovedSelection ? approvedPageIds : [],
       });
 
-      const reply = response.text?.trim();
-      if (!reply) {
-        res.status(502).json({ error: 'Gemini returned an empty response.' });
-        return;
+      const systemInstruction = buildChatSystemInstruction({
+        contextBlock: retrieval.contextBlock,
+        allowLookupProtocol: allowPass1Lookup,
+        strictSummaryOnly: Boolean(skipLookup),
+      });
+
+      const firstReply = await generateAiCompletion({
+        systemInstruction,
+        messages: trimmedMessages,
+      });
+
+      if (allowPass1Lookup) {
+        const lookupRequest = parseAiLookupRequest({
+          rawReply: firstReply,
+          allPages: pages,
+          currentPageId,
+          loreIndex,
+        });
+
+        if (lookupRequest) {
+          // Ask-First Mode (default): pause and let the author approve/uncheck requested pages
+          if (effectiveLookupMode === 'ask-first') {
+            res.json({
+              status: 'needs_approval',
+              reply: '',
+              lookupRequest,
+              matchedSources: retrieval.matchedSources,
+              totalPagesInWiki: retrieval.totalPagesInWiki,
+              estimatedCharsSent: retrieval.estimatedCharsSent,
+              fullWikiChars: retrieval.fullWikiChars,
+              providerLabel: aiInfo.providerLabel,
+              model: aiInfo.model,
+            });
+            return;
+          }
+
+          // Auto-Fetch Mode: immediately load requested full pages and run Pass 2 seamlessly
+          const requestedIds = lookupRequest.pages.map((p) => p.id);
+          const pass2Retrieval = buildSummaryFirstContext({
+            currentPageId,
+            allPages: pages,
+            loreIndex,
+            useFullWikiContext: true,
+            requestedFullPageIds: requestedIds,
+          });
+          const pass2System = buildChatSystemInstruction({
+            contextBlock: pass2Retrieval.contextBlock,
+            allowLookupProtocol: false,
+          });
+          const finalReply = await generateAiCompletion({
+            systemInstruction: pass2System,
+            messages: trimmedMessages,
+          });
+
+          res.json({
+            status: 'final',
+            reply: finalReply,
+            matchedSources: pass2Retrieval.matchedSources,
+            totalPagesInWiki: pass2Retrieval.totalPagesInWiki,
+            estimatedCharsSent: retrieval.estimatedCharsSent + pass2Retrieval.estimatedCharsSent,
+            fullWikiChars: pass2Retrieval.fullWikiChars,
+            providerLabel: aiInfo.providerLabel,
+            model: aiInfo.model,
+            lookupReason: lookupRequest.reason,
+            autoFetchedCount: requestedIds.length,
+          });
+          return;
+        }
       }
 
-      res.json({ reply });
+      // Guard against accidental raw <codexia_lookup> leakage if all requested pages were invalid
+      const cleanedReply = firstReply
+        .replace(/<codexia_lookup>[\s\S]*?<\/codexia_lookup>/gi, '')
+        .trim();
+
+      res.json({
+        status: 'final',
+        reply: cleanedReply || firstReply,
+        matchedSources: retrieval.matchedSources,
+        totalPagesInWiki: retrieval.totalPagesInWiki,
+        estimatedCharsSent: retrieval.estimatedCharsSent,
+        fullWikiChars: retrieval.fullWikiChars,
+        providerLabel: aiInfo.providerLabel,
+        model: aiInfo.model,
+      });
     } catch (err) {
-      const formatted = formatGeminiError(err);
+      const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
-  });
+  };
 
-  // Inline text-selection "Ask Gemini" rewrite/expand endpoint
-  app.post('/api/gemini/inline', async (req, res) => {
+  const handleAiInline: express.RequestHandler = async (req, res) => {
     try {
-      const { selectedText, instruction, currentPageTitle, wikiContext, useFullWikiContext } =
+      const { selectedText, instruction, currentPageId, currentPageTitle, useFullWikiContext } =
         req.body as {
           selectedText?: string;
           instruction?: string;
+          currentPageId?: string | null;
           currentPageTitle?: string;
-          wikiContext?: WikiContextEntry[];
           useFullWikiContext?: boolean;
         };
 
@@ -195,12 +560,17 @@ async function createServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-      const contextBlock = buildWikiContextBlock(
-        wikiContext,
-        Boolean(useFullWikiContext),
-        currentPageTitle ? { title: currentPageTitle } : undefined
-      );
+      const { dataDir, pages } = loadWorkspace();
+      const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
+      const retrieval = buildLocalContextualWikiContext({
+        query: `${instruction} ${selectedText.slice(0, 600)}`,
+        currentPageId,
+        allPages: pages,
+        loreIndex,
+        useContextualWikiSearch: Boolean(useFullWikiContext),
+        maxPages: 5,
+        maxContextChars: 11000,
+      });
 
       const systemInstruction = [
         'You are an inline editorial co-writer for a worldbuilding wiki.',
@@ -208,32 +578,31 @@ async function createServer() {
         'CRITICAL OUTPUT RULES:',
         '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
         '- If the user asks for a table (e.g., comparison table, blue-header table, stat table), output a clean GitHub-Flavored Markdown table with clear headers.',
-        '- Preserve consistency with any provided wiki context and use [[Page Title]] links when referencing existing pages.',
-        contextBlock ? `\n${contextBlock}` : '',
+        '- Preserve consistency with the provided relevant wiki articles and use [[Page Title]] links when referencing existing pages.',
+        retrieval.contextBlock ? `\n${retrieval.contextBlock}` : '',
       ].join('\n');
 
       const prompt = `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${selectedText.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
 
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction,
-        },
+      const rewrittenMarkdown = await generateAiCompletion({
+        systemInstruction,
+        messages: [{ role: 'user', content: prompt }],
       });
 
-      const rewrittenMarkdown = response.text?.trim();
-      if (!rewrittenMarkdown) {
-        res.status(502).json({ error: 'Gemini returned an empty response.' });
-        return;
-      }
-
-      res.json({ rewrittenMarkdown });
+      res.json({
+        rewrittenMarkdown,
+        matchedSources: retrieval.matchedSources,
+      });
     } catch (err) {
-      const formatted = formatGeminiError(err);
+      const formatted = formatAiError(err);
       res.status(formatted.status).json({ error: formatted.message });
     }
-  });
+  };
+
+  app.post('/api/ai/chat', requireAppAuth, handleAiChat);
+  app.post('/api/ai/inline', requireAppAuth, handleAiInline);
+  app.post('/api/gemini/chat', requireAppAuth, handleAiChat);
+  app.post('/api/gemini/inline', requireAppAuth, handleAiInline);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -243,19 +612,46 @@ async function createServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = options.distDir ? path.resolve(options.distDir) : path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Codexia server listening on http://0.0.0.0:${PORT}`);
-  });
+  const targetHost = options.host || '0.0.0.0';
+  const preferredPort = typeof options.port === 'number' ? options.port : PORT;
+
+  const listenOnPort = (portToTry: number): Promise<{ port: number; close: () => void }> =>
+    new Promise((resolve, reject) => {
+      const httpServer = app.listen(portToTry, targetHost, () => {
+        const addr = httpServer.address();
+        const boundPort = typeof addr === 'object' && addr ? addr.port : portToTry;
+        console.log(`Codexia local server listening on http://${targetHost}:${boundPort}`);
+        console.log(`Project folder: ${getActiveDataDir()}`);
+        resolve({
+          port: boundPort,
+          close: () => {
+            httpServer.close();
+          },
+        });
+      });
+
+      httpServer.once('error', (err: NodeJS.ErrnoException) => {
+        if (err.code === 'EADDRINUSE' && options.allowPortFallback && portToTry !== 0) {
+          listenOnPort(0).then(resolve, reject);
+          return;
+        }
+        reject(err);
+      });
+    });
+
+  return listenOnPort(preferredPort);
 }
 
-createServer().catch((err) => {
-  console.error('Failed to start Codexia server:', err);
-  process.exit(1);
-});
+if (process.env.CODEXIA_EMBEDDED !== 'true') {
+  startCodexiaServer().catch((err) => {
+    console.error('Failed to start Codexia server:', err);
+    process.exit(1);
+  });
+}

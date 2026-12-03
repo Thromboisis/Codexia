@@ -1,8 +1,6 @@
 export type PageKind = 'collection' | 'page';
-export type AuthMode = 'loading' | 'signed-out' | 'firebase' | 'guest';
 export type ThemeMode = 'light' | 'dark';
 
-// Verbatim blueprint constraints synchronized with firebase-blueprint.json & firestore.rules
 export const BLUEPRINT_LIMITS = {
   MAX_ID_LEN: 128,
   MAX_WORKSPACE_NAME_LEN: 120,
@@ -107,18 +105,72 @@ export const TABLE_HEADER_PRESETS: HeaderColorPreset[] = [
   },
 ];
 
+export type AiLookupMode = 'ask-first' | 'auto';
+
+export interface ContextualSourceMatch {
+  id: string;
+  title: string;
+  icon: string;
+  path: string;
+  score: number;
+  reason: 'current-page' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
+}
+
+export interface RequestedLookupPage {
+  id: string;
+  title: string;
+  icon: string;
+  path: string;
+  charCount: number;
+  summary: string;
+}
+
+export interface PendingLookupRequest {
+  pages: RequestedLookupPage[];
+  reason: string;
+  resolved?: boolean;
+  approvedPageIds?: string[];
+  skipped?: boolean;
+}
+
+export interface LoreIndexStatus {
+  totalPages: number;
+  indexedPages: number;
+  aiSummarizedPages: number;
+  localSummarizedPages: number;
+  staleAiPages: number;
+  updatedAt: number;
+}
+
+export interface ActiveAiConfigInfo {
+  mode: 'gemini-native' | 'openai-compatible';
+  model: string;
+  providerLabel: string;
+  endpointHost: string;
+  configured: boolean;
+}
+
+export interface ServerConfigInfo {
+  passwordProtected: boolean;
+  authenticated: boolean;
+  dataDir: string;
+  dataDirLocked: boolean;
+  ai: ActiveAiConfigInfo;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: number;
   usedFullWikiContext?: boolean;
-}
-
-export interface InlineRewriteRequest {
-  selectedText: string;
-  from: number;
-  to: number;
+  matchedSources?: ContextualSourceMatch[];
+  totalPagesInWiki?: number;
+  estimatedCharsSent?: number;
+  fullWikiChars?: number;
+  pendingLookup?: PendingLookupRequest;
+  lookupReason?: string;
+  autoFetchedCount?: number;
 }
 
 export interface InlineDiffPreview {
@@ -128,4 +180,27 @@ export interface InlineDiffPreview {
   instruction: string;
   from: number;
   to: number;
+  matchedSources?: ContextualSourceMatch[];
+}
+
+export interface DirectoryBrowseResult {
+  currentDir: string;
+  parentDir: string | null;
+  homeDir: string;
+  directories: Array<{ name: string; fullPath: string; hasCodexiaWiki: boolean }>;
+  suggestedCloudDirs: Array<{ label: string; fullPath: string }>;
+}
+
+export interface CodexiaDesktopBridge {
+  isDesktop: true;
+  pickFolder: () => Promise<string | null>;
+  openPath: (targetPath: string) => Promise<boolean>;
+  openConfigFile: () => Promise<string>;
+  getDesktopInfo: () => Promise<{ configFile: string; port: number }>;
+}
+
+declare global {
+  interface Window {
+    codexiaDesktop?: CodexiaDesktopBridge;
+  }
 }
