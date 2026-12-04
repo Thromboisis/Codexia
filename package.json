@@ -3,6 +3,11 @@
   "private": true,
   "version": "1.9.0",
   "description": "Local-first worldbuilding wiki and AI co-writer",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Thromboisis/Codexia.git"
+  },
   "author": "Codexia <noreply@codexia.local>",
   "type": "module",
   "main": "electron/main.cjs",

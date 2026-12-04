@@ -142,7 +142,81 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --${{ matrix.platform }} --publish never
 
+      - name: Check if SignPath Windows code signing is configured
+        id: signpath-check
+        if: matrix.platform == 'win'
+        shell: bash
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if [[ -n "$SP_TOKEN" && -n "$SP_ORG_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "SignPath Windows code signing is enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath secrets not configured yet — publishing unsigned Windows installers."
+          fi
+
+      - name: Upload unsigned Windows installers for SignPath
+        id: upload-unsigned-win
+        if: matrix.platform == 'win' && steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codexia-win-unsigned
+          path: release/*.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Windows installers with SignPath Foundation
+        if: matrix.platform == 'win' && steps.signpath-check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'codexia' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned-win.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-win
+
+      - name: Collect signed Windows installers
+        if: matrix.platform == 'win' && steps.signpath-check.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-signed" | Out-Null
+          New-Item -ItemType Directory -Force -Path "signed-win-unpacked" | Out-Null
+          $zips = Get-ChildItem -Path "signed-win" -Filter "*.zip" -Recurse
+          foreach ($zip in $zips) {
+            Expand-Archive -Path $zip.FullName -DestinationPath "signed-win-unpacked" -Force
+          }
+          $exes = @(
+            Get-ChildItem -Path "signed-win" -Filter "*.exe" -Recurse
+            Get-ChildItem -Path "signed-win-unpacked" -Filter "*.exe" -Recurse
+          )
+          foreach ($exe in $exes) {
+            Copy-Item -Path $exe.FullName -Destination (Join-Path "release-signed" $exe.Name) -Force
+          }
+          $finalExes = Get-ChildItem -Path "release-signed" -Filter "*.exe"
+          if ($finalExes.Count -eq 0) {
+            Write-Error "SignPath completed but no signed .exe files were found in signed-win."
+            exit 1
+          }
+          $finalExes | ForEach-Object {
+            $sig = Get-AuthenticodeSignature $_.FullName
+            Write-Host "$($_.Name): Status=$($sig.Status), Subject=$($sig.SignerCertificate.Subject)"
+          }
+
+      - name: Upload signed Windows installer artifacts
+        if: matrix.platform == 'win' && steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: codexia-win-installers
+          path: release-signed/*.exe
+          if-no-files-found: error
+
       - name: Upload installer artifacts
+        if: matrix.platform != 'win' || steps.signpath-check.outputs.enabled != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: codexia-${{ matrix.platform }}-installers
@@ -162,6 +236,7 @@ jobs:
       - name: Download all platform installers
         uses: actions/download-artifact@v8
         with:
+          pattern: codexia-*-installers
           path: release-artifacts
           merge-multiple: true
 
