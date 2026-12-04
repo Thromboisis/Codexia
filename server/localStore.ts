@@ -135,14 +135,14 @@ export function deleteServerCustomTheme(themeId: string): CustomThemeDefinition[
   const targetId = String(themeId || '').trim();
   const current = readSettingsPointer();
   const nextThemes = (current.customThemes || []).filter((t) => t.id !== targetId);
-  const nextDefault = current.defaultTheme === targetId ? 'light' : current.defaultTheme;
+  const nextDefault = current.defaultTheme === targetId ? 'dark' : current.defaultTheme;
   updateSettingsPointer({ customThemes: nextThemes, defaultTheme: nextDefault });
   return nextThemes;
 }
 
 export function getServerDefaultTheme(): ThemeId {
   const raw = readSettingsPointer();
-  return raw.defaultTheme || 'light';
+  return raw.defaultTheme || 'dark';
 }
 
 export function setServerDefaultTheme(theme: string): ThemeId {

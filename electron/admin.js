@@ -212,7 +212,7 @@
           }
           themeSelect.appendChild(customGroup);
         }
-        themeSelect.value = st.defaultTheme || 'light';
+        themeSelect.value = st.defaultTheme || 'dark';
       }
 
       const customList = $('sharedCustomThemesList');

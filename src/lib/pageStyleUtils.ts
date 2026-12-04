@@ -230,7 +230,7 @@ export const BUILT_IN_STYLE_SETS: PageStyleSet[] = [
   },
 ];
 
-export const DEFAULT_STYLE_SET_ID = 'editorial-classic';
+export const DEFAULT_STYLE_SET_ID = 'dark-chronicle';
 const STYLE_ID_PATTERN = /^[a-zA-Z0-9_-]{2,80}$/;
 const FONT_SIZE_PATTERN = /^\d{1,3}(?:\.\d+)?(px|rem|em)$/;
 const VALID_WEIGHTS = new Set(['400', '500', '600', '700']);

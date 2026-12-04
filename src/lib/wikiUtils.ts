@@ -14,6 +14,7 @@ export function sanitizeWikiHtml(html: string): string {
       'data-page-id',
       'data-callout',
       'data-header-bg',
+      'data-indent',
       'colspan',
       'rowspan',
       'colwidth',

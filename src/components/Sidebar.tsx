@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   FilePlus2,
+  FileUp,
   FolderPlus,
   GripVertical,
   Lock,
@@ -31,6 +32,7 @@ interface SidebarProps {
   onCreatePage: (parentId: string, kind: PageKind) => void;
   onDeletePage: (pageId: string) => void;
   onMovePage: (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => void;
+  onOpenImport: () => void;
   onOpenSettings: () => void;
   onLockWorkspace: () => void;
 }
@@ -46,6 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreatePage,
   onDeletePage,
   onMovePage,
+  onOpenImport,
   onOpenSettings,
   onLockWorkspace,
 }) => {
@@ -340,6 +343,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 Collections &amp; Pages · <span className="font-mono tabular-nums">{pages.length}</span>
               </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenImport();
+                  onCloseMobile();
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-[var(--cx-accent)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                title="Import .docx, .md, .txt, .html, or .rtf files as pages"
+              >
+                <FileUp className="w-3 h-3" />
+                <span>Import</span>
+              </button>
             </div>
             {tree.map((node) => renderNode(node))}
 

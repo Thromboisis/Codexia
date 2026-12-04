@@ -10,7 +10,6 @@
 /* ============================================================================
    CODEXIA EDITORIAL THEME PALETTES (6 themes: 3 light-family, 3 dark-family)
    ============================================================================ */
-:root,
 html[data-theme="light"] {
   --cx-bg: #ffffff;
   --cx-sidebar: #f6f8fa;
@@ -80,6 +79,7 @@ html[data-theme="sage"] {
   --cx-table-stripe: rgba(231, 239, 232, 0.58);
 }
 
+:root,
 html[data-theme="dark"],
 .dark {
   --cx-bg: #0d1117;

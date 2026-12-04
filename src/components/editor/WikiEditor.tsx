@@ -38,6 +38,8 @@ import {
   Heading2,
   Heading3,
   Highlighter,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
   Link2,
   List,
@@ -65,6 +67,7 @@ import {
   FontFamilyExtension,
   FontSizeExtension,
   getActiveTableHeaderColor,
+  IndentExtension,
   StyledTableCell,
   StyledTableHeader,
   SubscriptExtension,
@@ -437,6 +440,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       TextAlign.configure({
         types: ['heading', 'paragraph', 'tableCell', 'tableHeader'],
       }),
+      IndentExtension,
       Table.configure({
         resizable: true,
       }),
@@ -791,6 +795,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         setSelectedIndex((prev) => (prev - 1 + totalItems) % totalItems);
       } else if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
+        e.stopPropagation();
         if (triggerMenu.type === 'slash') {
           const item = filteredSlashCommands[selectedIndex];
           if (item) executeSlashCommand(item);
@@ -1486,6 +1491,42 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             aria-label="Justify"
           >
             <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Indent / Outdent (Tab / Shift+Tab) */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (editor.isActive('listItem')) {
+                editor.chain().focus().liftListItem('listItem').run();
+              } else {
+                editor.chain().focus().outdent().run();
+              }
+            }}
+            className={ribbonBtnClass(false)}
+            title="Decrease Indent (Shift+Tab)"
+            aria-label="Decrease Indent"
+          >
+            <IndentDecrease className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (editor.isActive('listItem')) {
+                editor.chain().focus().sinkListItem('listItem').run();
+              } else {
+                editor.chain().focus().indent().run();
+              }
+            }}
+            className={ribbonBtnClass(false)}
+            title="Increase Indent (Tab)"
+            aria-label="Increase Indent"
+          >
+            <IndentIncrease className="w-3.5 h-3.5" />
           </button>
         </div>
 

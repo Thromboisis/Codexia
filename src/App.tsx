@@ -52,6 +52,7 @@ import {
 } from './components/HistoryAndSettingsModals';
 import { StyleSetModal } from './components/StyleSetModal';
 import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
+import { ImportPagesModal } from './components/ImportPagesModal';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
@@ -132,7 +133,7 @@ function getInitialLookupMode(): AiLookupMode {
 }
 
 export default function App() {
-  const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('light');
+  const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('dark');
   const [serverCustomThemes, setServerCustomThemes] = useState<CustomThemeDefinition[]>([]);
   const [localCustomThemes, setLocalCustomThemes] = useState<CustomThemeDefinition[]>(
     getCachedLocalCustomThemes
@@ -152,7 +153,7 @@ export default function App() {
 
   const effectiveUserTheme = isKnownTheme(userTheme) ? userTheme : null;
   const theme: ThemeId =
-    effectiveUserTheme || (isKnownTheme(serverDefaultTheme) ? serverDefaultTheme : 'light');
+    effectiveUserTheme || (isKnownTheme(serverDefaultTheme) ? serverDefaultTheme : 'dark');
 
   const [bootState, setBootState] = useState<'loading' | 'locked' | 'ready'>('loading');
   const [passwordProtected, setPasswordProtected] = useState(false);
@@ -183,6 +184,7 @@ export default function App() {
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
 
   const [titleDraft, setTitleDraft] = useState('');
@@ -695,6 +697,46 @@ export default function App() {
     [navigateToPage, pages]
   );
 
+  const handleImportPages = useCallback(
+    async (params: {
+      parentId: string;
+      items: Array<{ title: string; icon: string; contentHtml: string }>;
+    }) => {
+      const siblings = pages.filter((p) => p.parentId === params.parentId);
+      let nextOrder = siblings.length > 0 ? Math.max(...siblings.map((s) => s.order)) + 1 : 0;
+      const createdPages: WikiPage[] = [];
+
+      for (const item of params.items) {
+        try {
+          const created = await createLocalPage({
+            title: item.title.trim() || 'Imported Page',
+            icon: item.icon.trim() || '📄',
+            kind: 'page',
+            parentId: params.parentId,
+            order: nextOrder,
+            contentHtml: item.contentHtml || '<p></p>',
+          });
+          nextOrder += 1;
+          createdPages.push(created);
+        } catch (err) {
+          setSaveError(
+            err instanceof Error ? err.message : `Failed to import "${item.title}".`
+          );
+        }
+      }
+
+      if (createdPages.length > 0) {
+        setPages((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const uniqueNew = createdPages.filter((p) => !existingIds.has(p.id));
+          return [...prev, ...uniqueNew];
+        });
+        navigateToPage(createdPages[0].id);
+      }
+    },
+    [navigateToPage, pages]
+  );
+
   const handleContentChange = useCallback(
     (html: string) => {
       if (!activePageId) return;
@@ -1064,6 +1106,7 @@ export default function App() {
           }}
           onDeletePage={handleDeletePage}
           onMovePage={handleMovePage}
+          onOpenImport={() => setImportModalOpen(true)}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onLockWorkspace={handleLockWorkspace}
         />
@@ -1387,6 +1430,20 @@ export default function App() {
         onSaveStyleSet={handleSaveStyleSet}
         onDeleteStyleSet={handleDeleteStyleSet}
         onPreviewStyleSet={setPreviewStyleSet}
+      />
+
+      <ImportPagesModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        allPages={pages}
+        defaultParentId={
+          activePage
+            ? activePage.kind === 'collection'
+              ? activePage.id
+              : activePage.parentId || ''
+            : ''
+        }
+        onImportPages={handleImportPages}
       />
     </div>
   );

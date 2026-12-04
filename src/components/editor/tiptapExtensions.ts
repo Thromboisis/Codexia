@@ -23,6 +23,10 @@ declare module '@tiptap/core' {
       toggleSuperscript: () => ReturnType;
       unsetSuperscript: () => ReturnType;
     };
+    indent: {
+      indent: () => ReturnType;
+      outdent: () => ReturnType;
+    };
   }
 }
 
@@ -177,6 +181,145 @@ export const SuperscriptExtension = Mark.create({
   addKeyboardShortcuts() {
     return {
       'Mod-.': () => this.editor.commands.toggleSuperscript(),
+    };
+  },
+});
+
+const INDENT_TYPES = ['paragraph', 'heading'];
+const MIN_INDENT = 0;
+const MAX_INDENT = 8;
+const INDENT_STEP_REM = 2;
+
+function clampIndent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(MIN_INDENT, Math.min(MAX_INDENT, Math.round(value)));
+}
+
+/**
+ * Paragraph & Heading Indentation extension with Tab / Shift+Tab / Backspace handling.
+ * - Paragraphs & headings: Tab indents by 2rem (up to 8 levels), Shift+Tab outdents,
+ *   Backspace at the start of an indented block steps back one indent level.
+ * - Bullet/ordered lists: Tab nests list item, Shift+Tab lifts list item.
+ * - Code blocks: Tab inserts two spaces.
+ * - Tables: Defers Tab/Shift+Tab to TipTap Table cell navigation.
+ */
+export const IndentExtension = Extension.create({
+  name: 'indent',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: INDENT_TYPES,
+        attributes: {
+          indent: {
+            default: 0,
+            parseHTML: (element) => {
+              const attr = element.getAttribute('data-indent');
+              if (attr !== null && attr !== '') {
+                return clampIndent(Number(attr));
+              }
+              const marginLeft = element.style?.marginLeft?.trim() || '';
+              const remMatch = marginLeft.match(/^([\d.]+)rem$/i);
+              if (remMatch) {
+                return clampIndent(Number(remMatch[1]) / INDENT_STEP_REM);
+              }
+              const pxMatch = marginLeft.match(/^([\d.]+)px$/i);
+              if (pxMatch) {
+                return clampIndent(Number(pxMatch[1]) / (INDENT_STEP_REM * 16));
+              }
+              return 0;
+            },
+            renderHTML: (attributes) => {
+              const level = clampIndent(Number(attributes.indent) || 0);
+              if (level <= 0) return {};
+              return {
+                'data-indent': String(level),
+                style: `margin-left: ${level * INDENT_STEP_REM}rem;`,
+              };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    const updateIndent =
+      (delta: number) =>
+      ({ state, tr, dispatch }: { state: Editor['state']; tr: Editor['state']['tr']; dispatch?: (tr: Editor['state']['tr']) => void }) => {
+        const { from, to } = state.selection;
+        let changed = false;
+
+        state.doc.nodesBetween(from, to, (node, pos) => {
+          if (INDENT_TYPES.includes(node.type.name)) {
+            const current = clampIndent(Number(node.attrs.indent) || 0);
+            const next = clampIndent(current + delta);
+            if (next !== current) {
+              tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                indent: next,
+              });
+              changed = true;
+            }
+            return false;
+          }
+          return true;
+        });
+
+        if (changed && dispatch) {
+          dispatch(tr);
+        }
+        return changed;
+      };
+
+    return {
+      indent: () => updateIndent(1),
+      outdent: () => updateIndent(-1),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      Tab: () => {
+        if (this.editor.isActive('table')) {
+          return false;
+        }
+        if (this.editor.isActive('listItem')) {
+          this.editor.commands.sinkListItem('listItem');
+          return true;
+        }
+        if (this.editor.isActive('codeBlock')) {
+          this.editor.commands.insertContent('  ');
+          return true;
+        }
+        this.editor.commands.indent();
+        return true;
+      },
+      'Shift-Tab': () => {
+        if (this.editor.isActive('table')) {
+          return false;
+        }
+        if (this.editor.isActive('listItem')) {
+          this.editor.commands.liftListItem('listItem');
+          return true;
+        }
+        if (this.editor.isActive('codeBlock')) {
+          return true;
+        }
+        this.editor.commands.outdent();
+        return true;
+      },
+      Backspace: () => {
+        const { selection } = this.editor.state;
+        if (!selection.empty) return false;
+        const { $from } = selection;
+        if ($from.parentOffset !== 0) return false;
+        const parent = $from.parent;
+        if (!INDENT_TYPES.includes(parent.type.name)) return false;
+        const currentIndent = clampIndent(Number(parent.attrs.indent) || 0);
+        if (currentIndent <= 0) return false;
+        return this.editor.commands.outdent();
+      },
     };
   },
 });

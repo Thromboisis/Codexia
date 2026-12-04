@@ -162,7 +162,7 @@ export function getThemeLabel(themeId: ThemeId, customThemes: CustomThemeDefinit
   if (builtIn) return builtIn.label;
   const custom = customThemes.find((t) => t.id === themeId);
   if (custom) return custom.label;
-  return 'Daylight';
+  return 'Obsidian';
 }
 
 export function resolveActiveTheme(
@@ -185,7 +185,7 @@ export function resolveActiveTheme(
       isDark: isHexColorDark(found.colors.bg),
     };
   }
-  return { resolvedId: 'light', customTheme: null, isDark: false };
+  return { resolvedId: 'dark', customTheme: null, isDark: true };
 }
 
 export function applyThemeToDocument(
