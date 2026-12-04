@@ -986,7 +986,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     if (!editor || !diffPreview) return;
     onSnapshotBeforeRewrite(`Before AI draft: ${diffPreview.instruction.slice(0, 60)}`);
     const docSize = editor.state.doc.content.size;
-    const pos = Math.max(0, Math.min(diffPreview.from, docSize));
+    const rawPos = editor.isFocused
+      ? editor.state.selection.to
+      : (lastCursorPosRef.current?.to ?? diffPreview.to);
+    const pos = Math.max(0, Math.min(rawPos, docSize));
     editor.chain().focus().setTextSelection(pos).insertContent(diffPreview.rewrittenHtml).run();
     setDiffPreview(null);
     setInlinePromptOpen(false);
@@ -2443,6 +2446,14 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     </button>
                   ) : (
                     <>
+                      <button
+                        type="button"
+                        onClick={applyDiffInsertAtCursor}
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                        title="Insert output at your current cursor position without replacing the highlighted text"
+                      >
+                        Insert at Cursor
+                      </button>
                       <button
                         type="button"
                         onClick={applyDiffInsertBelow}
