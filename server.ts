@@ -44,6 +44,7 @@ import {
   setServerDefaultTheme,
   updatePage,
   updateWorkspaceName,
+  updateWorkspaceStyles,
 } from './server/localStore';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -293,6 +294,24 @@ export async function startCodexiaServer(
   app.post('/api/workspace/open', requireAppAuth, blockWebServerAdmin);
   app.post('/api/workspace/deploy-example', requireAppAuth, blockWebServerAdmin);
 
+  app.put('/api/workspace/styles', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        styleSets?: unknown[];
+        defaultStyleSetId?: string;
+      };
+      const profile = updateWorkspaceStyles({
+        styleSets: body.styleSets,
+        defaultStyleSetId: body.defaultStyleSetId,
+      });
+      res.json({ profile });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update page style sets.',
+      });
+    }
+  });
+
   app.post('/api/pages', requireAppAuth, (req, res) => {
     try {
       const body = req.body as {
@@ -334,6 +353,7 @@ export async function startCodexiaServer(
         contentHtml?: string;
         plainText?: string;
         linkedPageIds?: string[];
+        styleSetId?: string | null;
       };
       const page = updatePage(pageId, body);
       res.json({ page });

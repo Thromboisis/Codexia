@@ -356,43 +356,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom Creation & Theme/Settings Controls */}
-      <div className="p-3 border-t cx-border space-y-2">
-        <div className="grid grid-cols-2 gap-1.5">
+      {/* Bottom Creation & Settings Controls */}
+      <div className="p-2.5 border-t cx-border">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => onCreatePage('', 'collection')}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas hover:opacity-90 transition-colors min-h-[38px] whitespace-nowrap"
+            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas hover:opacity-90 transition-colors min-h-[38px] whitespace-nowrap"
+            title="New Collection"
           >
             <FolderPlus className="w-3.5 h-3.5 shrink-0" />
-            <span>Collection</span>
+            <span className="truncate">Collection</span>
           </button>
           <button
             type="button"
             onClick={() => onCreatePage(activePageId || '', 'page')}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg cx-accent-btn transition-colors min-h-[38px] whitespace-nowrap"
+            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-lg cx-accent-btn transition-colors min-h-[38px] whitespace-nowrap"
+            title="New Page"
           >
             <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-            <span>New Page</span>
+            <span className="truncate">New Page</span>
           </button>
-        </div>
-
-        <div className="flex items-center justify-end pt-1 gap-0.5">
           {passwordProtected && (
             <button
               type="button"
               onClick={onLockWorkspace}
-              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+              className="shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
               title="Lock workspace"
               aria-label="Lock workspace"
             >
-              <Lock className="w-4 h-4" />
+              <Lock className="w-3.5 h-3.5" />
             </button>
           )}
           <button
             type="button"
             onClick={onOpenSettings}
-            className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+            className="shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
             title="Theme Settings"
             aria-label="Open theme settings"
           >

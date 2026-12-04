@@ -3,12 +3,14 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildStarterPages } from '../src/lib/seedData';
+import { sanitizePageStyleSet } from '../src/lib/pageStyleUtils';
 import { sanitizeCustomTheme } from '../src/lib/themeUtils';
 import {
   isBuiltInThemeId,
   type CustomThemeDefinition,
   type PageKind,
   type PageRevision,
+  type PageStyleSet,
   type ThemeId,
   type WikiPage,
   type WorkspaceProfile,
@@ -629,6 +631,43 @@ export function updateWorkspaceName(name: string): WorkspaceProfile {
   return updated;
 }
 
+export function updateWorkspaceStyles(params: {
+  styleSets?: unknown[];
+  defaultStyleSetId?: string;
+}): WorkspaceProfile {
+  const dataDir = requireActiveDataDir();
+  ensureFolderInitialized(dataDir);
+  const workspaceFile = path.join(dataDir, 'workspace.json');
+  const current = JSON.parse(fs.readFileSync(workspaceFile, 'utf8')) as WorkspaceProfile;
+
+  let nextStyleSets: PageStyleSet[] | undefined = current.styleSets;
+  if (Array.isArray(params.styleSets)) {
+    const cleanList: PageStyleSet[] = [];
+    for (const entry of params.styleSets.slice(0, 32)) {
+      const clean = sanitizePageStyleSet(entry);
+      if (clean && !cleanList.some((s) => s.id === clean.id)) {
+        cleanList.push(clean);
+      }
+    }
+    nextStyleSets = cleanList;
+  }
+
+  let nextDefaultId = current.defaultStyleSetId;
+  if (typeof params.defaultStyleSetId === 'string') {
+    const cleaned = params.defaultStyleSetId.trim();
+    nextDefaultId = cleaned && isValidId(cleaned) ? cleaned : undefined;
+  }
+
+  const updated: WorkspaceProfile = {
+    ...current,
+    styleSets: nextStyleSets,
+    defaultStyleSetId: nextDefaultId,
+    updatedAt: Date.now(),
+  };
+  writeJsonAtomic(workspaceFile, updated);
+  return updated;
+}
+
 export function createPage(input: {
   id?: string;
   title: string;
@@ -688,6 +727,7 @@ export function updatePage(
     contentHtml?: string;
     plainText?: string;
     linkedPageIds?: string[];
+    styleSetId?: string | null;
   }
 ): WikiPage {
   if (!isValidId(pageId)) {
@@ -702,6 +742,12 @@ export function updatePage(
     throw new Error('Page not found.');
   }
   const existing = JSON.parse(fs.readFileSync(targetFile, 'utf8')) as WikiPage;
+  let nextStyleSetId = existing.styleSetId;
+  if (updates.styleSetId !== undefined) {
+    const cleaned = typeof updates.styleSetId === 'string' ? updates.styleSetId.trim() : '';
+    nextStyleSetId = cleaned && isValidId(cleaned) ? cleaned : undefined;
+  }
+
   const updated: WikiPage = {
     ...existing,
     title:
@@ -721,6 +767,7 @@ export function updatePage(
       updates.linkedPageIds !== undefined
         ? updates.linkedPageIds.filter((x) => isValidId(x)).slice(0, 200)
         : existing.linkedPageIds,
+    styleSetId: nextStyleSetId,
     updatedAt: Date.now(),
   };
 

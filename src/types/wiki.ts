@@ -150,10 +150,37 @@ export const BLUEPRINT_LIMITS = {
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
 } as const;
 
+export type StyleSlotKey = 'normal' | 'h1' | 'h2' | 'h3' | 'h4' | 'quote';
+
+export interface TextStyleRule {
+  fontFamily: string;
+  fontSize: string;
+  fontWeight: string;
+  color: string;
+  italic?: boolean;
+  uppercase?: boolean;
+}
+
+export interface PageStyleSet {
+  id: string;
+  name: string;
+  builtIn?: boolean;
+  pageBg: string;
+  normal: TextStyleRule;
+  h1: TextStyleRule;
+  h2: TextStyleRule;
+  h3: TextStyleRule;
+  h4: TextStyleRule;
+  quote: TextStyleRule;
+  updatedAt?: number;
+}
+
 export interface WorkspaceProfile {
   ownerId: string;
   workspaceName: string;
   seeded: boolean;
+  defaultStyleSetId?: string;
+  styleSets?: PageStyleSet[];
   createdAt: number;
   updatedAt: number;
 }
@@ -169,6 +196,7 @@ export interface WikiPage {
   contentHtml: string;
   plainText: string;
   linkedPageIds: string[];
+  styleSetId?: string;
   createdAt: number;
   updatedAt: number;
 }

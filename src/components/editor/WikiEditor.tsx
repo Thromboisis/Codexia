@@ -45,6 +45,7 @@ import {
   Minus,
   Plus,
   Rows3,
+  SlidersHorizontal,
   Sparkles,
   Split,
   Strikethrough,
@@ -76,6 +77,8 @@ import {
 import {
   TABLE_HEADER_PRESETS,
   type InlineDiffPreview,
+  type PageStyleSet,
+  type StyleSlotKey,
   type WikiPage,
 } from '../../types/wiki';
 
@@ -88,12 +91,14 @@ export interface WikiEditorHandle {
 interface WikiEditorProps {
   page: WikiPage;
   allPages: WikiPage[];
+  activeStyleSet: PageStyleSet;
   useFullWikiContext: boolean;
   aiModel?: string;
   onContentChange: (html: string) => void;
   onNavigatePage: (pageId: string) => void;
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
   onSnapshotBeforeRewrite: (summary: string) => void;
+  onOpenStyleManager: () => void;
 }
 
 interface FloatingPos {
@@ -222,12 +227,14 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   {
     page,
     allPages,
+    activeStyleSet,
     useFullWikiContext,
     aiModel,
     onContentChange,
     onNavigatePage,
     onQuickCreateLinkedPage,
     onSnapshotBeforeRewrite,
+    onOpenStyleManager,
   },
   ref
 ) {
@@ -921,10 +928,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   return (
     <div ref={containerRef} className="relative codexia-editor">
-      {/* Sticky Top Menu Ribbon (stays pinned at top of page while scrolling) */}
+      {/* Sticky Top Menu Ribbon (stays pinned at top of page while scrolling, styled by UI theme) */}
       <div
         ref={ribbonRef}
-        className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 mb-4 border-b cx-border cx-canvas space-y-1.5"
+        className="sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
       >
         {/* Row 1: Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
         <div className="flex flex-wrap items-center gap-1 text-xs">
@@ -944,13 +951,26 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             {openRibbonMenu === 'style' && (
               <div
                 onMouseDown={(e) => e.preventDefault()}
-                className="absolute left-0 top-full mt-1 z-40 w-52 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
+                className="absolute left-0 top-full mt-1 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
               >
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
-                  Style Defaults
+                <div className="px-2 py-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                  <span>Style Defaults</span>
+                  <span className="truncate normal-case font-medium opacity-85">
+                    {activeStyleSet.name}
+                  </span>
                 </div>
                 {STYLE_PRESETS.map((preset) => {
                   const isActive = activeStyleId === preset.id;
+                  const slotKey: StyleSlotKey | null =
+                    preset.id === 'normal' ||
+                    preset.id === 'h1' ||
+                    preset.id === 'h2' ||
+                    preset.id === 'h3' ||
+                    preset.id === 'h4' ||
+                    preset.id === 'quote'
+                      ? preset.id
+                      : null;
+                  const slotRule = slotKey ? activeStyleSet[slotKey] : null;
                   return (
                     <button
                       key={preset.id}
@@ -962,11 +982,47 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                           : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
                       }`}
                     >
-                      <span className={preset.previewClass}>{preset.label}</span>
+                      <span className="flex items-center gap-2 min-w-0">
+                        {slotRule && (
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-black/20 dark:border-white/25 shrink-0"
+                            style={{ backgroundColor: slotRule.color }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className={`${preset.previewClass} truncate`}
+                          style={
+                            slotRule
+                              ? {
+                                  fontFamily: slotRule.fontFamily,
+                                  fontWeight: Number(slotRule.fontWeight) || undefined,
+                                  fontStyle: slotRule.italic ? 'italic' : 'normal',
+                                  textTransform: slotRule.uppercase ? 'uppercase' : 'none',
+                                }
+                              : undefined
+                          }
+                        >
+                          {preset.label}
+                        </span>
+                      </span>
                       {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
                     </button>
                   );
                 })}
+                <div className="pt-1 mt-1 border-t cx-border">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenRibbonMenu(null);
+                      onOpenStyleManager();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-semibold text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span>Edit / Manage Style Sets…</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1438,10 +1494,19 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <span>Link Page</span>
           </button>
 
-          <span className="ml-auto hidden lg:inline text-[11px] cx-muted whitespace-nowrap">
-            Type <code className="font-mono">/</code> for AI &amp; blocks ·{' '}
-            <code className="font-mono">[[</code> to link
-          </span>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onOpenStyleManager}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+              title="Customize page typography styles or switch reusable style collections"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--cx-accent)]" />
+              <span>Page Styles:</span>
+              <span className="font-semibold max-w-[120px] truncate">{activeStyleSet.name}</span>
+            </button>
+          </div>
         </div>
 
         {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
@@ -2000,10 +2065,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
-      {/* Backlinks Section at Bottom of Every Page */}
-      <section className="mt-14 pt-6 border-t border-slate-200 dark:border-slate-800">
+      {/* Backlinks Section at Bottom of Every Page (styled with Page Sheet variables) */}
+      <section className="mt-14 pt-6 border-t border-[var(--page-border)]">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+          <h2 className="text-xs font-semibold codexia-page-meta flex items-center gap-1.5">
             <Link2 className="w-3.5 h-3.5" />
             <span>Backlinks</span>
             <span aria-hidden="true">·</span>
@@ -2012,9 +2077,11 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
 
         {backlinks.length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            No other pages link to <span className="font-medium text-slate-700 dark:text-slate-300">{page.title}</span> yet. Type{' '}
-            <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+          <p className="text-xs codexia-page-meta">
+            No other pages link to{' '}
+            <span className="font-medium text-[var(--page-normal-color)]">{page.title}</span> yet.
+            Type{' '}
+            <code className="font-mono text-[11px] bg-[var(--page-code-bg)] text-[var(--page-normal-color)] px-1.5 py-0.5 rounded">
               [[{page.title}
             </code>{' '}
             on another page to connect your lore.
@@ -2026,13 +2093,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 key={source.id}
                 type="button"
                 onClick={() => onNavigatePage(source.id)}
-                className="group text-left p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#1a73e8]/60 dark:hover:border-blue-500/60 bg-slate-50/70 dark:bg-[#161b22]/70 transition-colors"
+                className="group text-left p-3 rounded-lg border border-[var(--page-border)] hover:border-[var(--page-link)] bg-[var(--page-callout-bg)] transition-colors"
               >
-                <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100 group-hover:text-[#1a73e8] dark:group-hover:text-blue-400">
+                <div className="flex items-center gap-2 text-sm font-medium text-[var(--page-h1-color)] group-hover:text-[var(--page-link)]">
                   <span>{source.icon || '📄'}</span>
                   <span className="truncate">{source.title}</span>
                 </div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                <p className="mt-1 text-xs codexia-page-meta line-clamp-2">
                   {source.plainText || 'Empty page'}
                 </p>
               </button>

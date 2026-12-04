@@ -3,6 +3,7 @@ import type {
   ActiveAiConfigInfo,
   PageKind,
   PageRevision,
+  PageStyleSet,
   ServerConfigInfo,
   WikiPage,
   WorkspaceProfile,
@@ -81,6 +82,17 @@ export async function updateLocalWorkspaceName(workspaceName: string): Promise<W
   return res.profile;
 }
 
+export async function updateLocalWorkspaceStyles(params: {
+  styleSets?: PageStyleSet[];
+  defaultStyleSetId?: string;
+}): Promise<WorkspaceProfile> {
+  const res = await apiRequest<{ profile: WorkspaceProfile }>('/api/workspace/styles', {
+    method: 'PUT',
+    body: JSON.stringify(params),
+  });
+  return res.profile;
+}
+
 export async function createLocalPage(params: {
   id?: string;
   title: string;
@@ -109,11 +121,13 @@ export async function updateLocalPageContent(
     title?: string;
     icon?: string;
     contentHtml?: string;
+    styleSetId?: string | null;
   }
 ): Promise<WikiPage> {
   const payload: Record<string, unknown> = {};
   if (updates.title !== undefined) payload.title = updates.title;
   if (updates.icon !== undefined) payload.icon = updates.icon;
+  if (updates.styleSetId !== undefined) payload.styleSetId = updates.styleSetId;
   if (updates.contentHtml !== undefined) {
     const cleanHtml = sanitizeWikiHtml(updates.contentHtml);
     payload.contentHtml = cleanHtml;

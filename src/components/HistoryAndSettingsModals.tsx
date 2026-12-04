@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Clock,
+  GripHorizontal,
   History,
   Palette,
   Pencil,
@@ -347,6 +348,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const [builderError, setBuilderError] = useState<string | null>(null);
 
+  // Movable floating window offset (resets when closed)
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setOffset({ x: 0, y: 0 });
+      setDragging(false);
+    }
+  }, [open]);
+
+  const handleDragStart = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = offset.x;
+    const origY = offset.y;
+    setDragging(true);
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const maxX = Math.max(120, window.innerWidth / 2 - 60);
+      const maxY = Math.max(80, window.innerHeight / 2 - 48);
+      const nextX = Math.max(-maxX, Math.min(maxX, origX + (moveEvt.clientX - startX)));
+      const nextY = Math.max(-maxY, Math.min(maxY, origY + (moveEvt.clientY - startY)));
+      setOffset({ x: nextX, y: nextY });
+    };
+
+    const onMouseUp = () => {
+      setDragging(false);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
   if (!open) return null;
 
   const allCustomThemes = [...serverCustomThemes, ...localCustomThemes];
@@ -388,16 +428,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const previewAccentText = isHexColorDark(builderColors.accent) ? '#ffffff' : '#0f172a';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-[1px]">
-      <div className="w-full max-w-2xl max-h-[88vh] rounded-2xl border cx-canvas cx-border shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-5 py-4 border-b cx-border flex items-center justify-between shrink-0">
-          <h2 className="text-sm font-semibold cx-heading">
-            Theme Settings
-          </h2>
+    <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center p-4">
+      <div
+        style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
+        className="pointer-events-auto w-full max-w-2xl max-h-[85vh] rounded-2xl border-2 cx-canvas cx-border shadow-[0_24px_60px_rgba(0,0,0,0.28)] flex flex-col overflow-hidden"
+      >
+        <div
+          onMouseDown={handleDragStart}
+          className={`px-5 py-3.5 border-b cx-border cx-surface flex items-center justify-between shrink-0 select-none ${
+            dragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+          title="Drag to move window"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <GripHorizontal className="w-4 h-4 cx-muted shrink-0" />
+            <h2 className="text-sm font-semibold cx-heading truncate">
+              Interface Theme Settings
+            </h2>
+            <span className="hidden sm:inline text-[11px] cx-muted">· Drag to move</span>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+            className="p-2 rounded-lg cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10"
+            aria-label="Close theme settings"
           >
             <X className="w-4 h-4" />
           </button>
@@ -409,7 +463,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
                 <Palette className="w-4 h-4 text-[var(--cx-accent)]" />
-                <span>Appearance &amp; Theme</span>
+                <span>App Interface Theme</span>
               </div>
               {hasCustomTheme ? (
                 <button
@@ -427,8 +481,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <p className="text-xs cx-muted leading-relaxed">
-              Your theme choice is saved locally in this browser, so every reader can pick the look
-              they prefer without changing it for anyone else.
+              Themes style the sidebar, header, ribbon, and workspace backdrop without altering
+              your wiki page text. Use <strong className="cx-heading">Page Styles</strong> in the
+              editor ribbon to customize document fonts, sizes, and colors.
             </p>
 
             {/* Built-in Themes */}

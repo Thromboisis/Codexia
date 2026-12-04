@@ -20,6 +20,7 @@ import {
   reorderLocalPages,
   saveLocalRevision,
   updateLocalPageContent,
+  updateLocalWorkspaceStyles,
   type LoadedWorkspacePayload,
 } from './lib/storageService';
 import {
@@ -40,10 +41,18 @@ import {
   RevisionHistoryModal,
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
+import { StyleSetModal } from './components/StyleSetModal';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
 } from './lib/themeUtils';
+import {
+  BUILT_IN_STYLE_SETS,
+  DEFAULT_STYLE_SET_ID,
+  buildPageStyleCssVars,
+  getAllStyleSets,
+  resolvePageStyleSet,
+} from './lib/pageStyleUtils';
 import {
   isBuiltInThemeId,
   type ActiveAiConfigInfo,
@@ -52,6 +61,7 @@ import {
   type CustomThemeDefinition,
   type PageKind,
   type PageRevision,
+  type PageStyleSet,
   type ThemeId,
   type WikiPage,
   type WorkspaceProfile,
@@ -162,6 +172,8 @@ export default function App() {
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
 
   const [titleDraft, setTitleDraft] = useState('');
   const editorRef = useRef<WikiEditorHandle>(null);
@@ -457,6 +469,23 @@ export default function App() {
     [pages, activePageId]
   );
 
+  const allStyleSets = useMemo(() => getAllStyleSets(profile), [profile]);
+  const overriddenBuiltInIds = useMemo(() => {
+    const builtInIds = new Set(BUILT_IN_STYLE_SETS.map((b) => b.id));
+    return new Set(
+      (profile?.styleSets || []).filter((s) => builtInIds.has(s.id)).map((s) => s.id)
+    );
+  }, [profile]);
+  const activeStyleSet = useMemo(
+    () => resolvePageStyleSet(activePage, profile),
+    [activePage, profile]
+  );
+  const effectivePageStyleSet = previewStyleSet || activeStyleSet;
+  const pageStyleVars = useMemo(
+    () => buildPageStyleCssVars(effectivePageStyleSet),
+    [effectivePageStyleSet]
+  );
+
   useEffect(() => {
     setTitleDraft(activePage?.title || '');
     setEmojiPickerOpen(false);
@@ -721,6 +750,127 @@ export default function App() {
     [activePage, handleSaveSnapshot]
   );
 
+  const handleAssignPageStyleSet = useCallback(
+    (styleSetId: string | null) => {
+      if (!activePageId) return;
+      const nextId = styleSetId?.trim() || undefined;
+      setPages((prev) =>
+        prev.map((p) =>
+          p.id === activePageId ? { ...p, styleSetId: nextId, updatedAt: Date.now() } : p
+        )
+      );
+      void updateLocalPageContent(activePageId, { styleSetId: nextId ?? null }).catch((err) =>
+        setSaveError(err instanceof Error ? err.message : 'Failed to save page style assignment.')
+      );
+    },
+    [activePageId]
+  );
+
+  const handleSaveStyleSet = useCallback(
+    (
+      styleSet: PageStyleSet,
+      options?: { applyToCurrentPage?: boolean; setAsDefault?: boolean }
+    ) => {
+      const existingCustom = Array.isArray(profile?.styleSets) ? profile.styleSets : [];
+      const existsIdx = existingCustom.findIndex((s) => s.id === styleSet.id);
+      const nextStyleSets =
+        existsIdx >= 0
+          ? existingCustom.map((s) => (s.id === styleSet.id ? styleSet : s))
+          : [...existingCustom, styleSet].slice(0, 32);
+      const nextDefaultId = options?.setAsDefault
+        ? styleSet.id
+        : profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID;
+
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              styleSets: nextStyleSets,
+              defaultStyleSetId: nextDefaultId,
+              updatedAt: Date.now(),
+            }
+          : prev
+      );
+
+      void updateLocalWorkspaceStyles({
+        styleSets: nextStyleSets,
+        defaultStyleSetId: nextDefaultId,
+      })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save style collection.')
+        );
+
+      if (options?.applyToCurrentPage && activePageId) {
+        handleAssignPageStyleSet(styleSet.id);
+      }
+    },
+    [activePageId, handleAssignPageStyleSet, profile]
+  );
+
+  const handleSetDefaultStyleSet = useCallback(
+    (styleSetId: string) => {
+      setProfile((prev) =>
+        prev ? { ...prev, defaultStyleSetId: styleSetId, updatedAt: Date.now() } : prev
+      );
+      void updateLocalWorkspaceStyles({ defaultStyleSetId: styleSetId })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to save default style set.')
+        );
+    },
+    []
+  );
+
+  const handleDeleteStyleSet = useCallback(
+    (styleSetId: string) => {
+      const builtInIds = new Set(BUILT_IN_STYLE_SETS.map((b) => b.id));
+      const isBuiltIn = builtInIds.has(styleSetId);
+      const existingCustom = Array.isArray(profile?.styleSets) ? profile.styleSets : [];
+      const nextStyleSets = existingCustom.filter((s) => s.id !== styleSetId);
+      const nextDefaultId =
+        !isBuiltIn && profile?.defaultStyleSetId === styleSetId
+          ? DEFAULT_STYLE_SET_ID
+          : profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID;
+
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              styleSets: nextStyleSets,
+              defaultStyleSetId: nextDefaultId,
+              updatedAt: Date.now(),
+            }
+          : prev
+      );
+
+      void updateLocalWorkspaceStyles({
+        styleSets: nextStyleSets,
+        defaultStyleSetId: nextDefaultId,
+      })
+        .then((savedProfile) => setProfile(savedProfile))
+        .catch((err) =>
+          setSaveError(err instanceof Error ? err.message : 'Failed to remove style collection.')
+        );
+
+      // If a custom (non-built-in) style set was deleted, revert any pages assigned to it back to default
+      if (!isBuiltIn) {
+        const affectedPages = pages.filter((p) => p.styleSetId === styleSetId);
+        if (affectedPages.length > 0) {
+          setPages((prev) =>
+            prev.map((p) => (p.styleSetId === styleSetId ? { ...p, styleSetId: undefined } : p))
+          );
+          for (const p of affectedPages) {
+            void updateLocalPageContent(p.id, { styleSetId: null }).catch(() => {
+              // non-fatal cleanup
+            });
+          }
+        }
+      }
+    },
+    [pages, profile]
+  );
+
   if (bootState === 'loading') {
     return (
       <div className="min-h-screen flex items-center justify-center cx-canvas text-sm opacity-75">
@@ -894,80 +1044,90 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto px-4 sm:px-8 lg:px-12 py-8 sm:py-10">
+        <main className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8">
           {activePage ? (
             <div className="max-w-4xl mx-auto pb-24">
-              <div className="mb-6">
-                <div className="flex items-start gap-3">
-                  <div className="relative shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setEmojiPickerOpen((v) => !v)}
-                      className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8]/60 flex items-center justify-center text-2xl transition-colors"
-                      title="Change page icon"
-                      aria-label="Change page emoji icon"
-                    >
-                      {activePage.icon || '📄'}
-                    </button>
-                    {emojiPickerOpen && (
-                      <EmojiPickerPopover
-                        currentIcon={activePage.icon}
-                        onSelect={handleIconChange}
-                        onClose={() => setEmojiPickerOpen(false)}
-                      />
-                    )}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <input
-                      type="text"
-                      value={titleDraft}
-                      onChange={(e) => handleTitleChange(e.target.value)}
-                      placeholder="Untitled Page"
-                      className="w-full font-display text-3xl sm:text-4xl font-semibold tracking-tight cx-heading bg-transparent border-none outline-none placeholder:text-slate-300 dark:placeholder:text-slate-600"
-                    />
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs cx-muted">
-                      <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{wordCount} words</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">
-                        Saved {formatRelativeTime(activePage.updatedAt)}
-                      </span>
-                      {profile?.workspaceName && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{profile.workspaceName}</span>
-                        </>
+              <article
+                style={pageStyleVars}
+                className="codexia-page-sheet rounded-2xl border shadow-sm px-5 sm:px-9 pt-6 sm:pt-8 pb-10 transition-colors"
+              >
+                <div className="mb-6">
+                  <div className="flex items-start gap-3">
+                    <div className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setEmojiPickerOpen((v) => !v)}
+                        className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
+                        title="Change page icon"
+                        aria-label="Change page emoji icon"
+                      >
+                        {activePage.icon || '📄'}
+                      </button>
+                      {emojiPickerOpen && (
+                        <EmojiPickerPopover
+                          currentIcon={activePage.icon}
+                          onSelect={handleIconChange}
+                          onClose={() => setEmojiPickerOpen(false)}
+                        />
                       )}
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={titleDraft}
+                        onChange={(e) => handleTitleChange(e.target.value)}
+                        placeholder="Untitled Page"
+                        className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
+                      />
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs codexia-page-meta">
+                        <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">{wordCount} words</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          Saved {formatRelativeTime(activePage.updatedAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setStyleModalOpen(true)}
+                          className="underline decoration-dotted underline-offset-2 hover:text-[var(--page-link)] transition-colors"
+                          title="Change or edit typography style collection for this page"
+                        >
+                          Style: {effectivePageStyleSet.name}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              <WikiEditor
-                ref={editorRef}
-                page={activePage}
-                allPages={pages}
-                useFullWikiContext={useFullWikiContext}
-                aiModel={
-                  (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
-                    ? selectedAiModel
-                    : aiInfo?.model) || undefined
-                }
-                onContentChange={handleContentChange}
-                onNavigatePage={navigateToPage}
-                onQuickCreateLinkedPage={async (title) => {
-                  const parentId =
-                    activePage.kind === 'collection' ? activePage.id : activePage.parentId;
-                  return handleCreatePage(parentId, 'page', {
-                    title,
-                    icon: '📄',
-                    contentHtml: `<p>Lore entry linked from <span data-wiki-link="true" data-page-id="${activePage.id}">${activePage.title}</span>.</p>`,
-                  });
-                }}
-                onSnapshotBeforeRewrite={handleSaveSnapshot}
-              />
+                <WikiEditor
+                  ref={editorRef}
+                  page={activePage}
+                  allPages={pages}
+                  activeStyleSet={effectivePageStyleSet}
+                  useFullWikiContext={useFullWikiContext}
+                  aiModel={
+                    (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
+                      ? selectedAiModel
+                      : aiInfo?.model) || undefined
+                  }
+                  onContentChange={handleContentChange}
+                  onNavigatePage={navigateToPage}
+                  onQuickCreateLinkedPage={async (title) => {
+                    const parentId =
+                      activePage.kind === 'collection' ? activePage.id : activePage.parentId;
+                    return handleCreatePage(parentId, 'page', {
+                      title,
+                      icon: '📄',
+                      contentHtml: `<p>Lore entry linked from <span data-wiki-link="true" data-page-id="${activePage.id}">${activePage.title}</span>.</p>`,
+                    });
+                  }}
+                  onSnapshotBeforeRewrite={handleSaveSnapshot}
+                  onOpenStyleManager={() => setStyleModalOpen(true)}
+                />
+              </article>
             </div>
           ) : (
             <div className="max-w-md mx-auto py-24 text-center space-y-4">
@@ -1044,6 +1204,21 @@ export default function App() {
         onResetThemeToDefault={handleResetThemeToDefault}
         onSaveLocalCustomTheme={handleSaveLocalCustomTheme}
         onDeleteLocalCustomTheme={handleDeleteLocalCustomTheme}
+      />
+
+      <StyleSetModal
+        open={styleModalOpen}
+        onClose={() => setStyleModalOpen(false)}
+        pageTitle={activePage?.title || 'Current Page'}
+        pageAssignedStyleSetId={activePage?.styleSetId}
+        defaultStyleSetId={profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID}
+        allStyleSets={allStyleSets}
+        overriddenBuiltInIds={overriddenBuiltInIds}
+        onAssignPageStyleSet={handleAssignPageStyleSet}
+        onSetDefaultStyleSet={handleSetDefaultStyleSet}
+        onSaveStyleSet={handleSaveStyleSet}
+        onDeleteStyleSet={handleDeleteStyleSet}
+        onPreviewStyleSet={setPreviewStyleSet}
       />
     </div>
   );
