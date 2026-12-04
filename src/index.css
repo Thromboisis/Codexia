@@ -398,6 +398,10 @@ html[data-theme="tavern"] {
   height: 0;
 }
 
+.codexia-editor.codexia-editor-readonly .ProseMirror p.is-editor-empty:first-child::before {
+  display: none;
+}
+
 /* Internal Wiki Links */
 .codexia-editor .ProseMirror span[data-wiki-link],
 .codexia-editor .ProseMirror a[data-wiki-link] {

@@ -123,6 +123,7 @@ interface WikiEditorProps {
   page: WikiPage;
   allPages: WikiPage[];
   activeStyleSet: PageStyleSet;
+  editable: boolean;
   collaborator: CollaboratorIdentity;
   useFullWikiContext: boolean;
   aiModel?: string;
@@ -134,6 +135,7 @@ interface WikiEditorProps {
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
   onSnapshotBeforeRewrite: (summary: string) => void;
   onOpenStyleManager: () => void;
+  onRequestEdit?: () => void;
 }
 
 function renderRemoteCursor(user: { name?: string; color?: string }): HTMLElement {
@@ -279,6 +281,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     page,
     allPages,
     activeStyleSet,
+    editable,
     collaborator,
     useFullWikiContext,
     aiModel,
@@ -290,6 +293,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     onQuickCreateLinkedPage,
     onSnapshotBeforeRewrite,
     onOpenStyleManager,
+    onRequestEdit,
   },
   ref
 ) {
@@ -475,6 +479,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   );
 
   const editor = useEditor({
+    editable,
     extensions: [
       StarterKit.configure({
         history: false,
@@ -571,6 +576,12 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   const updateContextualUi = useCallback(
     (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      if (!ed.isEditable) {
+        setInTable(false);
+        setSelectionBarPos(null);
+        return;
+      }
+
       const tableActive = ed.isActive('table');
       setInTable(tableActive);
       if (tableActive) {
@@ -606,6 +617,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   const detectTriggers = useCallback(
     (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      if (!ed.isEditable) {
+        setTriggerMenu(null);
+        return;
+      }
       const { selection } = ed.state;
       if (!selection.empty) {
         setTriggerMenu(null);
@@ -738,11 +753,30 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     };
   }, [openRibbonMenu]);
 
+  // Sync TipTap editable state with View Only vs Edit Mode
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (editor.isEditable !== editable) {
+      editor.setEditable(editable, false);
+    }
+    if (!editable) {
+      setInTable(false);
+      setOpenRibbonMenu(null);
+      setSelectionBarPos(null);
+      setTriggerMenu(null);
+      setInlinePromptOpen(false);
+      setInlineHistoryOpen(false);
+      setDiffPreview(null);
+      setInlineError(null);
+    }
+  }, [editor, editable]);
+
   useImperativeHandle(
     ref,
     () => ({
       insertRichHtmlAtCursor: (html: string) => {
         if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
         const saved = lastCursorPosRef.current;
         if (saved) {
           const maxPos = editor.state.doc.content.size;
@@ -754,14 +788,18 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       },
       insertRichHtmlAtEnd: (html: string) => {
         if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
         editor.chain().focus('end').insertContent(html).run();
       },
       replaceAllContent: (html: string) => {
         if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
         editor.commands.setContent(html || '<p></p>', true);
       },
       focusEditor: () => {
-        editor?.commands.focus();
+        if (!editor) return;
+        if (!editor.isEditable) editor.setEditable(true, false);
+        editor.commands.focus();
       },
     }),
     [editor]
@@ -1107,12 +1145,16 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     }`;
 
   return (
-    <div ref={containerRef} className="relative codexia-editor">
-      {/* Sticky Top Menu Ribbon (stays pinned at top of page while scrolling, styled by UI theme) */}
-      <div
-        ref={ribbonRef}
-        className="sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
-      >
+    <div
+      ref={containerRef}
+      className={`relative codexia-editor ${editable ? '' : 'codexia-editor-readonly'}`}
+    >
+      {/* Sticky Top Menu Ribbon (visible only in Edit Mode) */}
+      {editable && (
+        <div
+          ref={ribbonRef}
+          className="sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
+        >
         {/* Row 1: Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
         <div className="flex flex-wrap items-center gap-1 text-xs">
           {/* Style Defaults Dropdown (MS Word-like Normal, Heading 1-4, Quote, Callout, Code) */}
@@ -2476,10 +2518,11 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {/* Floating Text-Selection Formatting Toolbar + "Ask AI" Button */}
-      {selectionBarPos && !inlinePromptOpen && (
+      {editable && selectionBarPos && !inlinePromptOpen && (
         <div
           style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
           onMouseDown={(e) => e.preventDefault()}
@@ -2571,11 +2614,26 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
+      {!editable && editor.isEmpty && (
+        <div className="mb-3 rounded-xl border border-dashed border-[var(--page-border)] bg-[var(--page-callout-bg)] px-4 py-3 text-xs codexia-page-meta flex flex-wrap items-center justify-between gap-2">
+          <span>This page has no content yet.</span>
+          {onRequestEdit && (
+            <button
+              type="button"
+              onClick={onRequestEdit}
+              className="font-semibold text-[var(--page-link)] hover:underline"
+            >
+              Click Edit to start writing
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Main TipTap WYSIWYG Canvas */}
       <EditorContent editor={editor} />
 
       {/* `/` Slash Command Dropdown */}
-      {triggerMenu?.type === 'slash' && (
+      {editable && triggerMenu?.type === 'slash' && (
         <div
           style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
           className="absolute z-40 w-72 max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"
@@ -2614,7 +2672,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       )}
 
       {/* `[[` Internal Wiki Link Autocomplete Dropdown */}
-      {triggerMenu?.type === 'wikilink' && (
+      {editable && triggerMenu?.type === 'wikilink' && (
         <div
           style={{ top: triggerMenu.pos.top, left: triggerMenu.pos.left }}
           className="absolute z-40 w-72 max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] shadow-xl p-1.5"

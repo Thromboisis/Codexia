@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   ChevronRight,
+  Eye,
   History,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -227,6 +229,7 @@ export default function App() {
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -913,6 +916,9 @@ export default function App() {
         });
         setPages((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
         navigateToPage(created.id);
+        if (!custom?.contentHtml) {
+          setIsEditing(true);
+        }
         return created;
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : 'Failed to create page on disk.');
@@ -1151,6 +1157,7 @@ export default function App() {
         )
       );
       setTitleDraft(rev.title);
+      setIsEditing(true);
       // Push restored HTML through TipTap/Yjs so every connected collaborator receives it live
       editorRef.current?.replaceAllContent(cleanHtml);
 
@@ -1284,6 +1291,19 @@ export default function App() {
     },
     [pages, profile]
   );
+
+  const enterEditMode = useCallback(() => {
+    setIsEditing(true);
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focusEditor();
+    });
+  }, []);
+
+  const exitEditMode = useCallback(() => {
+    setIsEditing(false);
+    setEmojiPickerOpen(false);
+    titleInputFocusedRef.current = false;
+  }, []);
 
   if (bootState === 'loading') {
     return (
@@ -1436,6 +1456,34 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
+              disabled={!activePage}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-40 ${
+                isEditing
+                  ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title={
+                isEditing
+                  ? 'Switch to View Only mode (hides editing ribbon)'
+                  : 'Click to edit this page'
+              }
+            >
+              {isEditing ? (
+                <>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>View Only</span>
+                </>
+              ) : (
+                <>
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHistoryModalOpen(true)}
               disabled={!activePage}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
@@ -1483,38 +1531,55 @@ export default function App() {
                 <div className="mb-6">
                   <div className="flex items-start gap-3">
                     <div className="relative shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setEmojiPickerOpen((v) => !v)}
-                        className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
-                        title="Change page icon"
-                        aria-label="Change page emoji icon"
-                      >
-                        {activePage.icon || '📄'}
-                      </button>
-                      {emojiPickerOpen && (
-                        <EmojiPickerPopover
-                          currentIcon={activePage.icon}
-                          onSelect={handleIconChange}
-                          onClose={() => setEmojiPickerOpen(false)}
-                        />
+                      {isEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEmojiPickerOpen((v) => !v)}
+                            className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
+                            title="Change page icon"
+                            aria-label="Change page emoji icon"
+                          >
+                            {activePage.icon || '📄'}
+                          </button>
+                          {emojiPickerOpen && (
+                            <EmojiPickerPopover
+                              currentIcon={activePage.icon}
+                              onSelect={handleIconChange}
+                              onClose={() => setEmojiPickerOpen(false)}
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <div
+                          className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] flex items-center justify-center text-2xl select-none"
+                          aria-hidden="true"
+                        >
+                          {activePage.icon || '📄'}
+                        </div>
                       )}
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <input
-                        type="text"
-                        value={titleDraft}
-                        onFocus={() => {
-                          titleInputFocusedRef.current = true;
-                        }}
-                        onBlur={() => {
-                          titleInputFocusedRef.current = false;
-                        }}
-                        onChange={(e) => handleTitleChange(e.target.value)}
-                        placeholder="Untitled Page"
-                        className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
-                      />
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={titleDraft}
+                          onFocus={() => {
+                            titleInputFocusedRef.current = true;
+                          }}
+                          onBlur={() => {
+                            titleInputFocusedRef.current = false;
+                          }}
+                          onChange={(e) => handleTitleChange(e.target.value)}
+                          placeholder="Untitled Page"
+                          className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
+                        />
+                      ) : (
+                        <h1 className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight break-words">
+                          {activePage.title || 'Untitled Page'}
+                        </h1>
+                      )}
                       <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs codexia-page-meta">
                         <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
                         <span aria-hidden="true">·</span>
@@ -1532,6 +1597,20 @@ export default function App() {
                         >
                           Style: {effectivePageStyleSet.name}
                         </button>
+                        {!isEditing && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <button
+                              type="button"
+                              onClick={enterEditMode}
+                              className="inline-flex items-center gap-1 underline decoration-dotted underline-offset-2 hover:text-[var(--page-link)] transition-colors"
+                              title="Switch to edit mode"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit page</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1543,6 +1622,7 @@ export default function App() {
                   page={activePage}
                   allPages={pages}
                   activeStyleSet={effectivePageStyleSet}
+                  editable={isEditing}
                   collaborator={collaborator}
                   useFullWikiContext={useFullWikiContext}
                   aiModel={
@@ -1566,6 +1646,7 @@ export default function App() {
                   }}
                   onSnapshotBeforeRewrite={handleSaveSnapshot}
                   onOpenStyleManager={() => setStyleModalOpen(true)}
+                  onRequestEdit={enterEditMode}
                 />
               </article>
             </div>
@@ -1608,10 +1689,12 @@ export default function App() {
         onChangeLookupMode={handleChangeLookupMode}
         onNavigatePage={navigateToPage}
         onInsertIntoCurrentPage={(richHtml) => {
+          setIsEditing(true);
           handleSaveSnapshot('Before inserting AI draft');
           editorRef.current?.insertRichHtmlAtCursor(richHtml);
         }}
         onReplaceCurrentPage={(richHtml) => {
+          setIsEditing(true);
           handleSaveSnapshot('Before replacing page with AI Co-Writer draft');
           editorRef.current?.replaceAllContent(richHtml);
         }}
