@@ -28,29 +28,42 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Read VERSION file and check existing releases
+      - name: Read app version (VERSION & package.json) and check existing releases
         id: version
         shell: bash
         run: |
-          if [[ ! -f VERSION ]]; then
-            echo "::error::Missing VERSION file in repository root (expected e.g. 1.3)."
+          read -r VERSION SEMVER SOURCE < <(node -e '
+            const fs = require("fs");
+            const parse = (raw) => {
+              const cleaned = String(raw || "").trim().replace(/^v/i, "");
+              const m = cleaned.match(/^(\d+)\.(\d+)(?:\.(\d+))?$/);
+              if (!m) return null;
+              const major = Number(m[1]), minor = Number(m[2]), patch = m[3] !== undefined ? Number(m[3]) : 0;
+              return {
+                major, minor, patch,
+                display: patch === 0 ? `${major}.${minor}` : `${major}.${minor}.${patch}`,
+                semver: `${major}.${minor}.${patch}`,
+              };
+            };
+            const cmp = (a, b) => (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch);
+            const fromFile = fs.existsSync("VERSION") ? parse(fs.readFileSync("VERSION", "utf8")) : null;
+            const fromPkg = fs.existsSync("package.json") ? parse(JSON.parse(fs.readFileSync("package.json", "utf8")).version) : null;
+            if (!fromFile && !fromPkg) {
+              console.error("::error::No valid version found in VERSION or package.json.");
+              process.exit(1);
+            }
+            let chosen = fromFile || fromPkg;
+            let source = fromFile ? "VERSION" : "package.json";
+            if (fromFile && fromPkg && cmp(fromPkg, fromFile) > 0) {
+              chosen = fromPkg;
+              source = "package.json";
+            }
+            console.log(`${chosen.display} ${chosen.semver} ${source}`);
+          ')
+
+          if [[ -z "$VERSION" || -z "$SEMVER" ]]; then
+            echo "::error::Failed to resolve app version from VERSION or package.json."
             exit 1
-          fi
-
-          RAW_VERSION="$(tr -d '[:space:]' < VERSION)"
-          VERSION="${RAW_VERSION#v}"
-
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "::error::Invalid version '$RAW_VERSION' in VERSION file. Use major.minor format like 1.3."
-            exit 1
-          fi
-
-          # electron-builder requires 3-part SemVer internally (e.g. 1.3 -> 1.3.0),
-          # while GitHub Release tags and app UI display the exact major.minor version (v1.3).
-          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
-            SEMVER="${VERSION}.0"
-          else
-            SEMVER="${VERSION}"
           fi
 
           TAG="v${VERSION}"
@@ -74,13 +87,13 @@ jobs:
 
           {
             echo "### Codexia Version Check"
-            echo "- **VERSION file:** \`${VERSION}\` (release tag \`${TAG}\`, installer SemVer \`${SEMVER}\`)"
+            echo "- **Resolved version:** \`${VERSION}\` (from \`${SOURCE}\`, release tag \`${TAG}\`, installer SemVer \`${SEMVER}\`)"
             if [[ "$SHOULD_RELEASE" == "true" ]]; then
               echo "- **Action:** New version detected — building installers and publishing GitHub Release \`${TAG}\`."
             elif [[ "$SHOULD_BUILD" == "true" ]]; then
               echo "- **Action:** Tag \`${TAG}\` already exists — manual run will build installer artifacts without overwriting the release."
             else
-              echo "- **Action:** Tag \`${TAG}\` is already released — skipping installer build. Bump \`VERSION\` (e.g. to \`1.4\`) to publish a new release."
+              echo "- **Action:** Tag \`${TAG}\` is already released — skipping installer build. Bump \`VERSION\` or \`package.json\` to publish a new release."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -112,11 +125,14 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      - name: Sync installer SemVer from VERSION file
+      - name: Sync VERSION and package.json before packaging
         shell: bash
         env:
+          DISPLAY_VERSION: ${{ needs.check-version.outputs.version }}
           INSTALLER_SEMVER: ${{ needs.check-version.outputs.semver }}
-        run: npm version "$INSTALLER_SEMVER" --no-git-tag-version --allow-same-version
+        run: |
+          printf '%s\n' "$DISPLAY_VERSION" > VERSION
+          npm version "$INSTALLER_SEMVER" --no-git-tag-version --allow-same-version
 
       - name: Build web UI and embedded server bundle
         run: npm run build:desktop
