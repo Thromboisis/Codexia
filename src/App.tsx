@@ -55,11 +55,22 @@ import {
 
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
+const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
 
 function getCachedUserTheme(): ThemeId | null {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
     if (isValidThemeId(saved)) return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return null;
+}
+
+function getCachedAiModel(): string | null {
+  try {
+    const saved = localStorage.getItem(AI_MODEL_STORAGE_KEY)?.trim();
+    if (saved) return saved;
   } catch {
     // ignore storage restrictions
   }
@@ -104,6 +115,7 @@ export default function App() {
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [useFullWikiContext, setUseFullWikiContext] = useState(true);
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
+  const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -151,6 +163,20 @@ export default function App() {
     setLookupMode(mode);
     try {
       localStorage.setItem(LOOKUP_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleChangeAiModel = useCallback((model: string | null) => {
+    const cleaned = model?.trim() || null;
+    setSelectedAiModel(cleaned);
+    try {
+      if (cleaned) {
+        localStorage.setItem(AI_MODEL_STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(AI_MODEL_STORAGE_KEY);
+      }
     } catch {
       // ignore
     }
@@ -859,6 +885,11 @@ export default function App() {
                 page={activePage}
                 allPages={pages}
                 useFullWikiContext={useFullWikiContext}
+                aiModel={
+                  (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
+                    ? selectedAiModel
+                    : aiInfo?.model) || undefined
+                }
                 onContentChange={handleContentChange}
                 onNavigatePage={navigateToPage}
                 onQuickCreateLinkedPage={async (title) => {
@@ -899,6 +930,8 @@ export default function App() {
         currentPage={activePage}
         allPages={pages}
         aiInfo={aiInfo}
+        selectedModel={selectedAiModel}
+        onChangeModel={handleChangeAiModel}
         useFullWikiContext={useFullWikiContext}
         onToggleFullWikiContext={setUseFullWikiContext}
         lookupMode={lookupMode}

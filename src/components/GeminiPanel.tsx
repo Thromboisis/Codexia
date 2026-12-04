@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpenCheck,
   Check,
+  Cpu,
   FilePlus2,
   Loader2,
   RefreshCw,
@@ -37,6 +38,8 @@ interface GeminiPanelProps {
   currentPage: WikiPage | null;
   allPages: WikiPage[];
   aiInfo: ActiveAiConfigInfo | null;
+  selectedModel: string | null;
+  onChangeModel: (model: string | null) => void;
   useFullWikiContext: boolean;
   onToggleFullWikiContext: (val: boolean) => void;
   lookupMode: AiLookupMode;
@@ -70,6 +73,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   currentPage,
   allPages,
   aiInfo,
+  selectedModel,
+  onChangeModel,
   useFullWikiContext,
   onToggleFullWikiContext,
   lookupMode,
@@ -78,6 +83,14 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   onNavigatePage,
   onCreatePageFromAi,
 }) => {
+  const availableModels = aiInfo?.availableModels || [];
+  const serverDefaultModel = aiInfo?.model || '';
+  const validSelectedModel =
+    selectedModel && availableModels.some((m) => m.id === selectedModel) ? selectedModel : null;
+  const effectiveModel = validSelectedModel || serverDefaultModel;
+  const activeModelOption = availableModels.find((m) => m.id === effectiveModel);
+  const serverDefaultOption = availableModels.find((m) => m.id === serverDefaultModel);
+  const defaultModelDisplay = serverDefaultOption?.label || serverDefaultModel || 'Default';
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -174,6 +187,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         currentPage,
         useFullWikiContext,
         lookupMode,
+        model: effectiveModel || undefined,
       });
 
       if (result.status === 'needs_approval' && result.lookupRequest) {
@@ -253,6 +267,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         lookupMode,
         approvedPageIds: skipLookup ? undefined : chosenIds,
         skipLookup,
+        model: effectiveModel || undefined,
       });
 
       const finalMsg: ChatMessage = {
@@ -333,7 +348,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
             {aiInfo && (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                {aiInfo.providerLabel} · <span className="font-mono">{aiInfo.model}</span>
+                {aiInfo.providerLabel} ·{' '}
+                <span className="font-mono">{effectiveModel || aiInfo.model}</span>
               </p>
             )}
           </div>
@@ -366,8 +382,42 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           </div>
         </div>
 
-        {/* Context & Two-Step Lookup Controls */}
+        {/* Model Selector & Context Controls */}
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+          {availableModels.length > 0 && (
+            <div className="pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="ai-cowriter-model-select"
+                  className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 shrink-0"
+                >
+                  <Cpu className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+                  <span>Model</span>
+                </label>
+                <select
+                  id="ai-cowriter-model-select"
+                  value={validSelectedModel || ''}
+                  onChange={(e) => onChangeModel(e.target.value ? e.target.value : null)}
+                  className="min-w-0 max-w-[235px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                >
+                  <option value="">Server Default ({defaultModelDisplay})</option>
+                  {availableModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {activeModelOption?.description && (
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {validSelectedModel
+                    ? `${activeModelOption.description} · Saved in this browser`
+                    : `${activeModelOption.description} · Using server default`}
+                </p>
+              )}
+            </div>
+          )}
+
           <label className="flex items-center justify-between gap-3 cursor-pointer">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">

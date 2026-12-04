@@ -130,11 +130,27 @@
       }
 
       const ai = st.ai || {};
-      $('aiProviderText').textContent = `${ai.providerLabel || 'Google Gemini'} · ${ai.model || ''}`;
+      $('aiProviderText').textContent = ai.providerLabel || 'Google Gemini';
       const keyBadge = $('aiKeyBadge');
       keyBadge.textContent = ai.configured ? 'Key Configured' : 'Not Detected Yet';
       keyBadge.className = `kv-value ${ai.configured ? 'ok-text' : 'warn-text'}`;
       $('envFilePath').textContent = st.envFilePath || '.env';
+
+      const modelSelect = $('defaultAiModelSelect');
+      if (modelSelect) {
+        const models = Array.isArray(ai.availableModels) && ai.availableModels.length > 0
+          ? ai.availableModels
+          : [{ id: ai.model || 'gemini-4-hydrogen', label: ai.model || 'Gemini 4 Flash' }];
+        const activeModel = ai.model || models[0].id;
+        modelSelect.textContent = '';
+        for (const m of models) {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.label === m.id ? m.id : `${m.label} (${m.id})`;
+          modelSelect.appendChild(opt);
+        }
+        modelSelect.value = activeModel;
+      }
     }
 
     const prefs = payload.prefs || {};
@@ -376,6 +392,22 @@
     const theme = e.target.value;
     const payload = await api.setDefaultTheme(theme);
     renderPayload(payload);
+  });
+
+  $('defaultAiModelSelect').addEventListener('change', async (e) => {
+    const model = e.target.value;
+    try {
+      const payload = await api.setDefaultAiModel(model);
+      renderPayload(payload);
+      showNotice($('envNotice'), `Default AI model set to ${model}.`, true);
+    } catch (err) {
+      showNotice(
+        $('envNotice'),
+        err instanceof Error ? err.message : 'Unable to update default AI model.',
+        false
+      );
+      await refreshStatus();
+    }
   });
 
   $('prefMinimizeToTray').addEventListener('change', async (e) => {

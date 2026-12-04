@@ -417,8 +417,17 @@
           <span id="aiKeyBadge" class="kv-value">Checking…</span>
         </div>
         <div class="row">
-          <span class="kv-label">Provider &amp; Model</span>
+          <span class="kv-label">Active Provider</span>
           <span id="aiProviderText" class="kv-value">—</span>
+        </div>
+        <div class="row">
+          <span>
+            Default AI model
+            <span class="toggle-sub">Default for AI Co-Writer (users can override in browser)</span>
+          </span>
+          <select id="defaultAiModelSelect" aria-label="Default AI model">
+            <option value="gemini-4-hydrogen">Gemini 4 Flash</option>
+          </select>
         </div>
         <div id="envFilePath" class="mono-box">Loading…</div>
         <div class="actions">

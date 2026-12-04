@@ -43,9 +43,12 @@ const BLOCKED_SYSTEM_PREFIXES = [
   'C:\\Program Files',
 ];
 
+const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
+
 interface SettingsPointer {
   dataDir?: string;
   defaultTheme?: ThemeId;
+  defaultAiModel?: string;
 }
 
 function readSettingsPointer(): SettingsPointer {
@@ -57,6 +60,10 @@ function readSettingsPointer(): SettingsPointer {
         return {
           dataDir: typeof parsed.dataDir === 'string' ? parsed.dataDir : undefined,
           defaultTheme: isValidThemeId(parsed.defaultTheme) ? parsed.defaultTheme : undefined,
+          defaultAiModel:
+            typeof parsed.defaultAiModel === 'string' && MODEL_ID_PATTERN.test(parsed.defaultAiModel.trim())
+              ? parsed.defaultAiModel.trim()
+              : undefined,
         };
       }
     }
@@ -87,6 +94,24 @@ export function setServerDefaultTheme(theme: string): ThemeId {
   }
   updateSettingsPointer({ defaultTheme: theme });
   return theme;
+}
+
+export function getServerDefaultAiModel(): string | undefined {
+  const raw = readSettingsPointer();
+  return raw.defaultAiModel;
+}
+
+export function setServerDefaultAiModel(model: string): string {
+  const cleaned = String(model || '').trim();
+  if (!cleaned) {
+    updateSettingsPointer({ defaultAiModel: undefined });
+    return '';
+  }
+  if (!MODEL_ID_PATTERN.test(cleaned)) {
+    throw new Error(`Invalid AI model identifier "${cleaned}".`);
+  }
+  updateSettingsPointer({ defaultAiModel: cleaned });
+  return cleaned;
 }
 
 function isValidId(id: string): boolean {

@@ -9,6 +9,7 @@ import {
   formatAiError,
   generateAiCompletion,
   getActiveAiInfo,
+  sanitizeModelId,
   type AiChatTurn,
 } from './server/aiProvider';
 import {
@@ -36,6 +37,7 @@ import {
   openExistingProject,
   reorderPages,
   setProjectFolder,
+  setServerDefaultAiModel,
   setServerDefaultTheme,
   updatePage,
   updateWorkspaceName,
@@ -145,6 +147,7 @@ export interface CodexiaServerHandle {
   openExistingProject: (targetDir: string) => CodexiaServerStatus;
   deployExampleProject: (targetDir?: string) => CodexiaServerStatus;
   setDefaultTheme: (theme: string) => CodexiaServerStatus;
+  setDefaultAiModel: (model: string) => CodexiaServerStatus;
   setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
 }
 
@@ -493,6 +496,7 @@ export async function startCodexiaServer(
         lookupMode,
         approvedPageIds,
         skipLookup,
+        model: requestedModel,
       } = req.body as {
         messages?: AiChatTurn[];
         currentPageId?: string | null;
@@ -500,6 +504,7 @@ export async function startCodexiaServer(
         lookupMode?: 'ask-first' | 'auto';
         approvedPageIds?: string[];
         skipLookup?: boolean;
+        model?: string;
       };
 
       if (!Array.isArray(messages) || messages.length === 0) {
@@ -521,6 +526,7 @@ export async function startCodexiaServer(
       }));
 
       const aiInfo = getActiveAiInfo();
+      const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
       const hasApprovedSelection = Array.isArray(approvedPageIds) && approvedPageIds.length > 0;
       const otherPagesExist = pages.some((p) => p.id !== currentPageId);
       const allowPass1Lookup =
@@ -544,6 +550,7 @@ export async function startCodexiaServer(
       const firstReply = await generateAiCompletion({
         systemInstruction,
         messages: trimmedMessages,
+        model: effectiveModel,
       });
 
       if (allowPass1Lookup) {
@@ -566,7 +573,7 @@ export async function startCodexiaServer(
               estimatedCharsSent: retrieval.estimatedCharsSent,
               fullWikiChars: retrieval.fullWikiChars,
               providerLabel: aiInfo.providerLabel,
-              model: aiInfo.model,
+              model: effectiveModel,
             });
             return;
           }
@@ -587,6 +594,7 @@ export async function startCodexiaServer(
           const finalReply = await generateAiCompletion({
             systemInstruction: pass2System,
             messages: trimmedMessages,
+            model: effectiveModel,
           });
 
           res.json({
@@ -597,7 +605,7 @@ export async function startCodexiaServer(
             estimatedCharsSent: retrieval.estimatedCharsSent + pass2Retrieval.estimatedCharsSent,
             fullWikiChars: pass2Retrieval.fullWikiChars,
             providerLabel: aiInfo.providerLabel,
-            model: aiInfo.model,
+            model: effectiveModel,
             lookupReason: lookupRequest.reason,
             autoFetchedCount: requestedIds.length,
           });
@@ -618,7 +626,7 @@ export async function startCodexiaServer(
         estimatedCharsSent: retrieval.estimatedCharsSent,
         fullWikiChars: retrieval.fullWikiChars,
         providerLabel: aiInfo.providerLabel,
-        model: aiInfo.model,
+        model: effectiveModel,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -629,14 +637,21 @@ export async function startCodexiaServer(
   const handleAiInline: express.RequestHandler = async (req, res) => {
     try {
       reloadEnvFileIfChanged();
-      const { selectedText, instruction, currentPageId, currentPageTitle, useFullWikiContext } =
-        req.body as {
-          selectedText?: string;
-          instruction?: string;
-          currentPageId?: string | null;
-          currentPageTitle?: string;
-          useFullWikiContext?: boolean;
-        };
+      const {
+        selectedText,
+        instruction,
+        currentPageId,
+        currentPageTitle,
+        useFullWikiContext,
+        model: requestedModel,
+      } = req.body as {
+        selectedText?: string;
+        instruction?: string;
+        currentPageId?: string | null;
+        currentPageTitle?: string;
+        useFullWikiContext?: boolean;
+        model?: string;
+      };
 
       if (!selectedText || !selectedText.trim()) {
         res.status(400).json({ error: 'Selected text is required.' });
@@ -679,6 +694,7 @@ export async function startCodexiaServer(
       const rewrittenMarkdown = await generateAiCompletion({
         systemInstruction,
         messages: [{ role: 'user', content: prompt }],
+        model: sanitizeModelId(requestedModel),
       });
 
       res.json({
@@ -764,6 +780,11 @@ export async function startCodexiaServer(
     return getStatus();
   };
 
+  const updateDefaultAiModelHandle = (model: string) => {
+    setServerDefaultAiModel(model);
+    return getStatus();
+  };
+
   const closeCurrentHttpServer = (): Promise<void> =>
     new Promise((resolve) => {
       if (!activeHttpServer) {
@@ -837,6 +858,7 @@ export async function startCodexiaServer(
     openExistingProject: openProjectHandle,
     deployExampleProject: deployExampleHandle,
     setDefaultTheme: updateDefaultThemeHandle,
+    setDefaultAiModel: updateDefaultAiModelHandle,
     setAllowExternalAccess: setAllowExternalAccessHandle,
   };
 }

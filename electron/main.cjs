@@ -727,6 +727,13 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:set-default-ai-model', async (_event, modelId) => {
+    if (typeof modelId === 'string') {
+      serverHandle?.setDefaultAiModel(modelId.trim());
+    }
+    return buildPanelPayload();
+  });
+
   ipcMain.handle('codexia-admin:update-prefs', async (_event, partial) => {
     if (partial && typeof partial === 'object') {
       const safe = {};

@@ -211,12 +211,19 @@ export interface LoreIndexStatus {
   updatedAt: number;
 }
 
+export interface AiModelOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
 export interface ActiveAiConfigInfo {
   mode: 'gemini-native' | 'openai-compatible';
   model: string;
   providerLabel: string;
   endpointHost: string;
   configured: boolean;
+  availableModels: AiModelOption[];
 }
 
 export interface ServerConfigInfo {

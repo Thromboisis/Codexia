@@ -79,6 +79,7 @@ interface WikiEditorProps {
   page: WikiPage;
   allPages: WikiPage[];
   useFullWikiContext: boolean;
+  aiModel?: string;
   onContentChange: (html: string) => void;
   onNavigatePage: (pageId: string) => void;
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
@@ -119,6 +120,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     page,
     allPages,
     useFullWikiContext,
+    aiModel,
     onContentChange,
     onNavigatePage,
     onQuickCreateLinkedPage,
@@ -571,6 +573,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         instruction: promptToRun,
         currentPage: page,
         useFullWikiContext,
+        model: aiModel || undefined,
       });
       const headerColor = detectRequestedHeaderColor(promptToRun);
       const rewrittenHtml = markdownToRichHtml(result.rewrittenMarkdown, allPages, headerColor);

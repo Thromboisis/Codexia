@@ -34,6 +34,7 @@ export async function sendAiChat(params: {
   lookupMode?: AiLookupMode;
   approvedPageIds?: string[];
   skipLookup?: boolean;
+  model?: string;
 }): Promise<AiChatResponse> {
   const cleanTurns = params.messages
     .filter((m) => !m.pendingLookup && m.content.trim().length > 0)
@@ -49,6 +50,7 @@ export async function sendAiChat(params: {
       lookupMode: params.lookupMode || 'ask-first',
       approvedPageIds: params.approvedPageIds,
       skipLookup: params.skipLookup,
+      model: params.model || undefined,
     }),
   });
 
@@ -95,6 +97,7 @@ export async function requestAiInlineRewrite(params: {
   instruction: string;
   currentPage: WikiPage | null;
   useFullWikiContext: boolean;
+  model?: string;
 }): Promise<AiInlineResponse> {
   const response = await fetch('/api/ai/inline', {
     method: 'POST',
@@ -105,6 +108,7 @@ export async function requestAiInlineRewrite(params: {
       currentPageId: params.currentPage?.id || null,
       currentPageTitle: params.currentPage?.title || 'Untitled Page',
       useFullWikiContext: params.useFullWikiContext,
+      model: params.model || undefined,
     }),
   });
 

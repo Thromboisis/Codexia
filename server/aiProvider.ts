@@ -1,22 +1,140 @@
 import { GoogleGenAI } from '@google/genai';
+import type { ActiveAiConfigInfo, AiModelOption } from '../src/types/wiki';
+import { getServerDefaultAiModel } from './localStore';
+
+export type { ActiveAiConfigInfo, AiModelOption };
 
 export interface AiChatTurn {
   role: 'user' | 'assistant';
   content: string;
 }
 
-export interface ActiveAiConfigInfo {
-  mode: 'gemini-native' | 'openai-compatible';
-  model: string;
-  providerLabel: string;
-  endpointHost: string;
-  configured: boolean;
-}
-
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
+
+export const GEMINI_MODEL_OPTIONS: AiModelOption[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Flash',
+    description: 'Fast & balanced for everyday worldbuilding',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'Gemini 3.1 Flash Lite',
+    description: 'Ultra-fast, lowest token cost',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Pro',
+    description: 'Stronger reasoning & complex lore drafting',
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon',
+    description: 'Deepest reasoning for canon audits & structure',
+  },
+  {
+    id: 'gemini-4-argon',
+    label: 'Gemini 4 Argon',
+    description: 'Analytical synthesis across long documents',
+  },
+];
 
 function isOpenAiCompatibleMode(): boolean {
   return Boolean(process.env.AI_BASE_URL && process.env.AI_BASE_URL.trim());
+}
+
+export function sanitizeModelId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !MODEL_ID_PATTERN.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function buildAvailableModels(
+  mode: 'gemini-native' | 'openai-compatible',
+  activeModel: string
+): AiModelOption[] {
+  const options: AiModelOption[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (opt: AiModelOption) => {
+    if (!opt.id || seen.has(opt.id)) return;
+    seen.add(opt.id);
+    options.push(opt);
+  };
+
+  if (mode === 'gemini-native') {
+    for (const preset of GEMINI_MODEL_OPTIONS) {
+      pushUnique(preset);
+    }
+    const envModel = sanitizeModelId(process.env.AI_MODEL);
+    if (envModel) {
+      pushUnique({
+        id: envModel,
+        label: envModel,
+        description: 'Configured in .env (AI_MODEL)',
+      });
+    }
+    if (activeModel) {
+      pushUnique({
+        id: activeModel,
+        label: activeModel,
+        description: 'Custom model',
+      });
+    }
+    return options;
+  }
+
+  // OpenAI-compatible provider (Ollama, LM Studio, OpenRouter, OpenAI, etc.)
+  const envModel = sanitizeModelId(process.env.AI_MODEL);
+  if (envModel) {
+    pushUnique({
+      id: envModel,
+      label: envModel,
+      description: 'Configured in .env (AI_MODEL)',
+    });
+  }
+
+  const extraModelsRaw = (process.env.AI_MODELS || '').trim();
+  if (extraModelsRaw) {
+    for (const entry of extraModelsRaw.split(',')) {
+      const cleaned = sanitizeModelId(entry);
+      if (cleaned) {
+        pushUnique({
+          id: cleaned,
+          label: cleaned,
+          description: 'Configured in .env (AI_MODELS)',
+        });
+      }
+    }
+  }
+
+  if (activeModel) {
+    pushUnique({
+      id: activeModel,
+      label: activeModel,
+      description: 'Selected default model',
+    });
+  }
+
+  if (options.length === 0) {
+    pushUnique({
+      id: 'gpt-4o-mini',
+      label: 'gpt-4o-mini',
+      description: 'Default OpenAI-compatible model',
+    });
+  }
+
+  return options;
+}
+
+export function resolveDefaultModel(): string {
+  const savedDefault = sanitizeModelId(getServerDefaultAiModel());
+  if (isOpenAiCompatibleMode()) {
+    return savedDefault || sanitizeModelId(process.env.AI_MODEL) || 'gpt-4o-mini';
+  }
+  return savedDefault || sanitizeModelId(process.env.AI_MODEL) || DEFAULT_GEMINI_MODEL;
 }
 
 export function getActiveAiInfo(): ActiveAiConfigInfo {
@@ -28,7 +146,7 @@ export function getActiveAiInfo(): ActiveAiConfigInfo {
     } catch {
       // keep raw string
     }
-    const model = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
+    const model = resolveDefaultModel();
     const isLocalHost =
       host.startsWith('localhost') || host.startsWith('127.0.0.1') || host.startsWith('0.0.0.0');
     const hasKey = Boolean(
@@ -38,19 +156,23 @@ export function getActiveAiInfo(): ActiveAiConfigInfo {
     return {
       mode: 'openai-compatible',
       model,
-      providerLabel: isLocalHost ? `Local OpenAI-Compatible (${host})` : `OpenAI-Compatible (${host})`,
+      providerLabel: isLocalHost
+        ? `Local OpenAI-Compatible (${host})`
+        : `OpenAI-Compatible (${host})`,
       endpointHost: host,
       configured: isLocalHost || hasKey,
+      availableModels: buildAvailableModels('openai-compatible', model),
     };
   }
 
-  const model = (process.env.AI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const model = resolveDefaultModel();
   return {
     mode: 'gemini-native',
     model,
     providerLabel: 'Google Gemini (Default)',
     endpointHost: 'generativelanguage.googleapis.com',
     configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+    availableModels: buildAvailableModels('gemini-native', model),
   };
 }
 
@@ -74,6 +196,7 @@ function getGeminiClient(): GoogleGenAI {
 async function callOpenAiCompatibleEndpoint(params: {
   systemInstruction: string;
   messages: AiChatTurn[];
+  model?: string;
 }): Promise<string> {
   const rawBaseUrl = (process.env.AI_BASE_URL || '').trim().replace(/\/+$/, '');
   let parsedUrl: URL;
@@ -89,7 +212,7 @@ async function callOpenAiCompatibleEndpoint(params: {
   const endpoint = rawBaseUrl.endsWith('/chat/completions')
     ? rawBaseUrl
     : `${rawBaseUrl}/chat/completions`;
-  const model = (process.env.AI_MODEL || 'gpt-4o-mini').trim();
+  const model = sanitizeModelId(params.model) || resolveDefaultModel();
   const apiKey = (process.env.AI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
 
   const headers: Record<string, string> = {
@@ -149,13 +272,14 @@ async function callOpenAiCompatibleEndpoint(params: {
 export async function generateAiCompletion(params: {
   systemInstruction: string;
   messages: AiChatTurn[];
+  model?: string;
 }): Promise<string> {
   if (isOpenAiCompatibleMode()) {
     return callOpenAiCompatibleEndpoint(params);
   }
 
   const ai = getGeminiClient();
-  const model = (process.env.AI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const model = sanitizeModelId(params.model) || resolveDefaultModel();
   const contents = params.messages.map((m) => ({
     role: m.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: m.content }],
@@ -181,16 +305,30 @@ export function formatAiError(err: unknown): { status: number; message: string }
   if (raw.includes('is not configured')) {
     return { status: 503, message: raw };
   }
-  if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('401') || raw.includes('403')) {
+  if (
+    raw.includes('PERMISSION_DENIED') ||
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('401') ||
+    raw.includes('403')
+  ) {
     return {
       status: 403,
-      message: 'AI API key was rejected. Check your GEMINI_API_KEY or AI_API_KEY in .env (or Settings > Secrets).',
+      message:
+        'AI API key was rejected. Check your GEMINI_API_KEY or AI_API_KEY in .env (or Settings > Secrets).',
     };
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
-      message: 'AI rate limit or quota exceeded. Please try again shortly.',
+      message:
+        'AI rate limit or quota exceeded (some Pro/Carbon/Argon models require a paid API key). Try switching models or retrying shortly.',
+    };
+  }
+  if (raw.includes('NOT_FOUND') || raw.includes('404')) {
+    return {
+      status: 404,
+      message:
+        'The selected AI model was not found or is not available for your API key. Try selecting a different model in the dropdown.',
     };
   }
   return { status: 500, message: raw || 'Unexpected error contacting AI provider.' };
