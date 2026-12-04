@@ -56,7 +56,7 @@
         flex-direction: column;
         min-height: 100vh;
         padding: 18px 20px 16px;
-        gap: 14px;
+        gap: 13px;
       }
       .header {
         display: flex;
@@ -105,6 +105,9 @@
         display: flex;
         flex-direction: column;
         gap: 9px;
+      }
+      .card-highlight {
+        border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
       }
       .card-title {
         font-size: 11px;
@@ -156,6 +159,49 @@
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
+      }
+      .inline-form {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 9px 10px;
+        border-radius: 9px;
+        background: var(--code-bg);
+        border: 1px solid var(--border);
+      }
+      .inline-form input[type='text'] {
+        flex: 1;
+        min-width: 170px;
+        font-family: inherit;
+        font-size: 12px;
+        padding: 6px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        outline: none;
+      }
+      .inline-form input[type='text']:focus,
+      select:focus {
+        border-color: var(--accent);
+      }
+      select {
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 5px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--code-bg);
+        color: var(--text);
+        outline: none;
+        cursor: pointer;
+      }
+      .empty-prompt {
+        font-size: 12px;
+        color: var(--muted);
+        margin: 0;
+        line-height: 1.5;
       }
       button {
         font-family: inherit;
@@ -284,34 +330,84 @@
         <button id="downloadUpdateBtn" type="button" class="btn-primary btn-sm">Download Update</button>
       </div>
 
-      <!-- Access URLs -->
+      <!-- Wiki Project Management -->
+      <section id="projectCard" class="card">
+        <div class="card-title">
+          <span>Wiki Project</span>
+          <span id="projectBadge" class="kv-value">Checking…</span>
+        </div>
+
+        <!-- Shown on first run / when no project is open yet -->
+        <div id="noProjectState" class="hidden" style="display: flex; flex-direction: column; gap: 9px">
+          <p class="empty-prompt">
+            No project is open yet. Start a blank wiki project, open an existing Codexia folder, or
+            deploy an example worldbuilding wiki to see how Codexia works.
+          </p>
+          <div class="actions">
+            <button id="firstNewProjectBtn" type="button" class="btn-primary btn-sm">
+              Start New Project
+            </button>
+            <button id="firstOpenProjectBtn" type="button" class="btn-sm">
+              Open Existing Project…
+            </button>
+            <button id="firstExampleBtn" type="button" class="btn-sm">
+              Deploy Example Project…
+            </button>
+          </div>
+        </div>
+
+        <!-- Shown when a project is active -->
+        <div id="activeProjectState" class="hidden" style="display: flex; flex-direction: column; gap: 9px">
+          <div id="projectFolderPath" class="mono-box">Loading…</div>
+          <div class="actions">
+            <button id="newProjectBtn" type="button" class="btn-sm">New Project</button>
+            <button id="openExistingBtn" type="button" class="btn-sm">Open Existing…</button>
+            <button id="openFolderBtn" type="button" class="btn-sm">Open Folder</button>
+            <button id="deployExampleBtn" type="button" class="btn-sm">Deploy Example…</button>
+          </div>
+        </div>
+
+        <!-- Compact inline prompt for naming a new project before choosing its folder -->
+        <div id="newProjectForm" class="inline-form hidden">
+          <input
+            id="newProjectNameInput"
+            type="text"
+            placeholder="Project name (e.g., My World Wiki)"
+            maxlength="120"
+          />
+          <button id="confirmNewProjectBtn" type="button" class="btn-primary btn-sm">
+            Choose Folder &amp; Create…
+          </button>
+          <button id="cancelNewProjectBtn" type="button" class="btn-sm">Cancel</button>
+        </div>
+
+        <div id="folderNotice" class="notice hidden"></div>
+      </section>
+
+      <!-- Access URLs & Network Binding -->
       <section class="card">
         <div class="card-title">
-          <span>Browser Access</span>
-          <span id="accessLockBadge" class="kv-value">Open Local Access</span>
+          <span>Browser Access &amp; Network</span>
+          <span id="accessLockBadge" class="kv-value ok-text">Localhost Only</span>
         </div>
         <div class="url-row">
           <div id="localUrlText" class="mono-box">http://localhost:3000</div>
           <button id="copyLocalBtn" type="button" class="btn-sm">Copy</button>
         </div>
+        <label class="toggle-item">
+          <span>
+            Allow external / LAN access
+            <span class="toggle-sub">
+              Off = localhost (127.0.0.1) only on this computer. On = accessible on your local network.
+            </span>
+          </span>
+          <input id="prefAllowExternalAccess" type="checkbox" />
+        </label>
         <div id="lanUrlContainer" class="hidden">
           <div class="kv-label" style="margin-bottom: 5px">Same Wi-Fi / Phone Access (LAN)</div>
           <div id="lanUrlList" style="display: flex; flex-direction: column; gap: 6px"></div>
         </div>
-      </section>
-
-      <!-- Local Project Folder -->
-      <section class="card">
-        <div class="card-title">
-          <span>Wiki Project Folder</span>
-          <span id="pageCountBadge" class="kv-value">0 pages</span>
-        </div>
-        <div id="projectFolderPath" class="mono-box">Loading…</div>
-        <div class="actions">
-          <button id="pickFolderBtn" type="button" class="btn-sm">Choose Folder…</button>
-          <button id="openFolderBtn" type="button" class="btn-sm">Open Folder</button>
-        </div>
-        <div id="folderNotice" class="notice hidden"></div>
+        <div id="networkNotice" class="notice hidden"></div>
       </section>
 
       <!-- AI & .env Configuration -->
@@ -332,9 +428,23 @@
         <div id="envNotice" class="notice hidden"></div>
       </section>
 
-      <!-- Tray & Startup Behavior -->
+      <!-- Server Appearance, Tray & Startup -->
       <section class="card">
-        <div class="card-title"><span>Tray &amp; Startup Behavior</span></div>
+        <div class="card-title"><span>Server Appearance, Tray &amp; Startup</span></div>
+        <div class="row">
+          <span>
+            Default wiki theme
+            <span class="toggle-sub">Default theme for browsers until a user picks their own</span>
+          </span>
+          <select id="defaultThemeSelect" aria-label="Default wiki theme">
+            <option value="light">Daylight (Light)</option>
+            <option value="parchment">Parchment (Warm Light)</option>
+            <option value="sage">Botanical (Soft Light)</option>
+            <option value="dark">Obsidian (Dark)</option>
+            <option value="midnight">Midnight Ink (Dark)</option>
+            <option value="tavern">Hearthstone (Warm Dark)</option>
+          </select>
+        </div>
         <label class="toggle-item">
           <span>
             Keep running in system tray on close
@@ -347,7 +457,7 @@
             Open wiki in browser on startup
             <span class="toggle-sub">Automatically launches your default browser when Codexia starts</span>
           </span>
-          <input id="prefOpenBrowser" type="checkbox" checked />
+          <input id="prefOpenBrowser" type="checkbox" />
         </label>
         <label id="loginItemRow" class="toggle-item">
           <span>

@@ -21,6 +21,34 @@
     }, 1500);
   }
 
+  function setProjectActionButtonsDisabled(disabled) {
+    const ids = [
+      'firstNewProjectBtn',
+      'firstOpenProjectBtn',
+      'firstExampleBtn',
+      'newProjectBtn',
+      'openExistingBtn',
+      'deployExampleBtn',
+      'confirmNewProjectBtn',
+    ];
+    for (const id of ids) {
+      const el = $(id);
+      if (el) el.disabled = disabled;
+    }
+  }
+
+  function openNewProjectPrompt() {
+    const form = $('newProjectForm');
+    form.classList.remove('hidden');
+    const input = $('newProjectNameInput');
+    input.value = '';
+    input.focus();
+  }
+
+  function closeNewProjectPrompt() {
+    $('newProjectForm').classList.add('hidden');
+  }
+
   function renderPayload(payload) {
     if (!payload) return;
 
@@ -60,13 +88,46 @@
 
     const st = payload.status;
     if (st) {
-      $('projectFolderPath').textContent = st.dataDir || '—';
-      $('pageCountBadge').textContent = `${st.pageCount || 0} ${st.pageCount === 1 ? 'page' : 'pages'}`;
-      $('pickFolderBtn').disabled = Boolean(st.dataDirLocked);
+      const hasProject = Boolean(st.hasActiveProject && st.dataDir);
+      const projectCard = $('projectCard');
+      const noProjectState = $('noProjectState');
+      const activeProjectState = $('activeProjectState');
+      const projectBadge = $('projectBadge');
+
+      if (hasProject) {
+        projectCard.classList.remove('card-highlight');
+        noProjectState.classList.add('hidden');
+        activeProjectState.classList.remove('hidden');
+        const label = st.projectName || 'Active Project';
+        const pageLabel = `${st.pageCount || 0} ${st.pageCount === 1 ? 'page' : 'pages'}`;
+        projectBadge.textContent = `${label} · ${pageLabel}`;
+        projectBadge.className = 'kv-value ok-text';
+        $('projectFolderPath').textContent = st.dataDir;
+      } else {
+        projectCard.classList.add('card-highlight');
+        activeProjectState.classList.add('hidden');
+        noProjectState.classList.remove('hidden');
+        projectBadge.textContent = 'No Project Open';
+        projectBadge.className = 'kv-value warn-text';
+      }
+
+      setProjectActionButtonsDisabled(Boolean(st.dataDirLocked));
 
       const lockBadge = $('accessLockBadge');
-      lockBadge.textContent = st.passwordProtected ? 'Password Protected' : 'Open Local Access';
-      lockBadge.className = `kv-value ${st.passwordProtected ? 'ok-text' : ''}`;
+      if (!st.allowExternalAccess) {
+        lockBadge.textContent = 'Localhost Only';
+        lockBadge.className = 'kv-value ok-text';
+      } else if (st.passwordProtected) {
+        lockBadge.textContent = 'LAN Enabled · Password Protected';
+        lockBadge.className = 'kv-value ok-text';
+      } else {
+        lockBadge.textContent = 'LAN Enabled · Open Network';
+        lockBadge.className = 'kv-value warn-text';
+      }
+
+      if (st.defaultTheme && $('defaultThemeSelect')) {
+        $('defaultThemeSelect').value = st.defaultTheme;
+      }
 
       const ai = st.ai || {};
       $('aiProviderText').textContent = `${ai.providerLabel || 'Google Gemini'} · ${ai.model || ''}`;
@@ -78,8 +139,9 @@
 
     const prefs = payload.prefs || {};
     $('prefMinimizeToTray').checked = prefs.minimizeToTray !== false;
-    $('prefOpenBrowser').checked = prefs.openBrowserOnStartup !== false;
+    $('prefOpenBrowser').checked = Boolean(prefs.openBrowserOnStartup);
     $('prefStartOnLogin').checked = Boolean(prefs.startOnLogin);
+    $('prefAllowExternalAccess').checked = Boolean(prefs.allowExternalAccess);
 
     const loginRow = $('loginItemRow');
     if (payload.supportsLoginItem) {
@@ -114,7 +176,7 @@
         } else if (upd.error) {
           showNotice(notice, upd.error, false);
         } else if (upd.checkedAt) {
-          showNotice(notice, `Codexia is up to date (v${upd.currentVersion || '1.0.0'}).`, true);
+          showNotice(notice, `Codexia is up to date (v${upd.currentVersion || '1.3'}).`, true);
         }
       }
     }
@@ -129,6 +191,85 @@
     }
   }
 
+  async function handleCreateNewProject() {
+    setProjectActionButtonsDisabled(true);
+    try {
+      const name = $('newProjectNameInput').value.trim();
+      const res = await api.createNewProject(name);
+      if (res?.payload) renderPayload(res.payload);
+      if (res?.error) {
+        showNotice($('folderNotice'), res.error, false);
+      } else if (res && !res.canceled) {
+        closeNewProjectPrompt();
+        showNotice(
+          $('folderNotice'),
+          'New blank project created and loaded! Click "Open Wiki in Browser" to start writing.',
+          true
+        );
+      }
+    } catch (err) {
+      showNotice(
+        $('folderNotice'),
+        err instanceof Error ? err.message : 'Unable to create new project.',
+        false
+      );
+    } finally {
+      await refreshStatus();
+    }
+  }
+
+  async function handleOpenExistingProject() {
+    closeNewProjectPrompt();
+    setProjectActionButtonsDisabled(true);
+    try {
+      const res = await api.openExistingProject();
+      if (res?.payload) renderPayload(res.payload);
+      if (res?.error) {
+        showNotice($('folderNotice'), res.error, false);
+      } else if (res && !res.canceled) {
+        showNotice(
+          $('folderNotice'),
+          'Project opened! Click "Open Wiki in Browser" (or focus your open browser tab) to view it.',
+          true
+        );
+      }
+    } catch (err) {
+      showNotice(
+        $('folderNotice'),
+        err instanceof Error ? err.message : 'Unable to open project folder.',
+        false
+      );
+    } finally {
+      await refreshStatus();
+    }
+  }
+
+  async function handleDeployExampleProject() {
+    closeNewProjectPrompt();
+    setProjectActionButtonsDisabled(true);
+    try {
+      const res = await api.deployExampleProject();
+      if (res?.payload) renderPayload(res.payload);
+      if (res?.error) {
+        showNotice($('folderNotice'), res.error, false);
+      } else if (res && !res.canceled) {
+        showNotice(
+          $('folderNotice'),
+          'Example project (Aethelgard Codex) deployed and loaded! Click "Open Wiki in Browser" to explore it.',
+          true
+        );
+      }
+    } catch (err) {
+      showNotice(
+        $('folderNotice'),
+        err instanceof Error ? err.message : 'Unable to deploy example project.',
+        false
+      );
+    } finally {
+      await refreshStatus();
+    }
+  }
+
   $('openBrowserBtn').addEventListener('click', () => {
     void api.openBrowser();
   });
@@ -138,24 +279,33 @@
     flashButton($('copyLocalBtn'), 'Copied');
   });
 
-  $('pickFolderBtn').addEventListener('click', async () => {
-    const btn = $('pickFolderBtn');
-    btn.disabled = true;
-    try {
-      const res = await api.pickProjectFolder();
-      if (res?.payload) renderPayload(res.payload);
-      if (res && !res.canceled) {
-        showNotice($('folderNotice'), 'Project folder updated. Refresh your browser tab to view it.', true);
-      }
-    } catch (err) {
-      showNotice(
-        $('folderNotice'),
-        err instanceof Error ? err.message : 'Unable to switch project folder.',
-        false
-      );
-    } finally {
-      btn.disabled = false;
+  $('firstNewProjectBtn').addEventListener('click', openNewProjectPrompt);
+  $('newProjectBtn').addEventListener('click', openNewProjectPrompt);
+  $('cancelNewProjectBtn').addEventListener('click', closeNewProjectPrompt);
+  $('confirmNewProjectBtn').addEventListener('click', () => {
+    void handleCreateNewProject();
+  });
+  $('newProjectNameInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void handleCreateNewProject();
+    } else if (e.key === 'Escape') {
+      closeNewProjectPrompt();
     }
+  });
+
+  $('firstOpenProjectBtn').addEventListener('click', () => {
+    void handleOpenExistingProject();
+  });
+  $('openExistingBtn').addEventListener('click', () => {
+    void handleOpenExistingProject();
+  });
+
+  $('firstExampleBtn').addEventListener('click', () => {
+    void handleDeployExampleProject();
+  });
+  $('deployExampleBtn').addEventListener('click', () => {
+    void handleDeployExampleProject();
   });
 
   $('openFolderBtn').addEventListener('click', () => {
@@ -196,6 +346,38 @@
     }
   });
 
+  $('prefAllowExternalAccess').addEventListener('change', async (e) => {
+    const checkbox = e.target;
+    const allow = Boolean(checkbox.checked);
+    checkbox.disabled = true;
+    try {
+      const payload = await api.updatePrefs({ allowExternalAccess: allow });
+      renderPayload(payload);
+      showNotice(
+        $('networkNotice'),
+        allow
+          ? 'External / LAN access enabled (listening on 0.0.0.0). Set APP_PASSWORD in .env if sharing beyond trusted devices.'
+          : 'External access disabled — server is now bound strictly to localhost (127.0.0.1).',
+        true
+      );
+    } catch (err) {
+      showNotice(
+        $('networkNotice'),
+        err instanceof Error ? err.message : 'Unable to switch network binding.',
+        false
+      );
+      await refreshStatus();
+    } finally {
+      checkbox.disabled = false;
+    }
+  });
+
+  $('defaultThemeSelect').addEventListener('change', async (e) => {
+    const theme = e.target.value;
+    const payload = await api.setDefaultTheme(theme);
+    renderPayload(payload);
+  });
+
   $('prefMinimizeToTray').addEventListener('change', async (e) => {
     const payload = await api.updatePrefs({ minimizeToTray: Boolean(e.target.checked) });
     renderPayload(payload);
@@ -229,7 +411,7 @@
       } else if (upd?.error) {
         showNotice(notice, upd.error, false);
       } else {
-        showNotice(notice, `Codexia is up to date (v${upd?.currentVersion || '1.0.0'}).`, true);
+        showNotice(notice, `Codexia is up to date (v${upd?.currentVersion || '1.3'}).`, true);
       }
     } catch {
       showNotice(notice, 'Could not check GitHub Releases right now.', false);

@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { WikiPage } from '../src/types/wiki';
 import { generateAiCompletion } from './aiProvider';
-import { getActiveDataDir } from './localStore';
+import { requireActiveDataDir } from './localStore';
 
 export interface LoreIndexEntry {
   pageId: string;
@@ -181,7 +181,7 @@ export function buildLocalExtractiveSummary(page: WikiPage): {
   };
 }
 
-export function loadLoreIndex(dataDir = getActiveDataDir()): LoreIndexFile {
+export function loadLoreIndex(dataDir = requireActiveDataDir()): LoreIndexFile {
   const filePath = getIndexFilePath(dataDir);
   try {
     if (fs.existsSync(filePath)) {
@@ -207,7 +207,7 @@ export function loadLoreIndex(dataDir = getActiveDataDir()): LoreIndexFile {
  */
 export function syncLocalLoreIndex(
   pages: WikiPage[],
-  dataDir = getActiveDataDir()
+  dataDir = requireActiveDataDir()
 ): { index: LoreIndexFile; status: LoreIndexStatus } {
   const existing = loadLoreIndex(dataDir);
   const nextEntries: Record<string, LoreIndexEntry> = {};
@@ -339,7 +339,7 @@ export async function refreshAiLoreSummaries(params: {
   force?: boolean;
   dataDir?: string;
 }): Promise<{ updatedCount: number; status: LoreIndexStatus }> {
-  const dataDir = params.dataDir || getActiveDataDir();
+  const dataDir = params.dataDir || requireActiveDataDir();
   const { index } = syncLocalLoreIndex(params.pages, dataDir);
 
   const candidates = params.pages.filter((page) => {

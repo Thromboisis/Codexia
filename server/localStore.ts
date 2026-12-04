@@ -3,7 +3,14 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildStarterPages } from '../src/lib/seedData';
-import type { PageKind, PageRevision, WikiPage, WorkspaceProfile } from '../src/types/wiki';
+import {
+  isValidThemeId,
+  type PageKind,
+  type PageRevision,
+  type ThemeId,
+  type WikiPage,
+  type WorkspaceProfile,
+} from '../src/types/wiki';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -14,11 +21,14 @@ function getPointerFile(): string {
   return path.resolve(process.cwd(), '.codexia-settings.json');
 }
 
-function getDefaultDataDir(): string {
+export function getSuggestedProjectsBaseDir(): string {
   if (process.env.CODEXIA_DEFAULT_DATA_DIR && process.env.CODEXIA_DEFAULT_DATA_DIR.trim()) {
-    return path.resolve(process.env.CODEXIA_DEFAULT_DATA_DIR.trim());
+    const parent = path.dirname(path.resolve(process.env.CODEXIA_DEFAULT_DATA_DIR.trim()));
+    if (fs.existsSync(parent)) return parent;
   }
-  return path.resolve(process.cwd(), 'codexia-data');
+  const docs = path.join(os.homedir(), 'Documents');
+  if (fs.existsSync(docs)) return docs;
+  return os.homedir();
 }
 
 const BLOCKED_SYSTEM_PREFIXES = [
@@ -34,7 +44,49 @@ const BLOCKED_SYSTEM_PREFIXES = [
 ];
 
 interface SettingsPointer {
-  dataDir: string;
+  dataDir?: string;
+  defaultTheme?: ThemeId;
+}
+
+function readSettingsPointer(): SettingsPointer {
+  try {
+    const pointerFile = getPointerFile();
+    if (fs.existsSync(pointerFile)) {
+      const parsed = JSON.parse(fs.readFileSync(pointerFile, 'utf8')) as Partial<SettingsPointer>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          dataDir: typeof parsed.dataDir === 'string' ? parsed.dataDir : undefined,
+          defaultTheme: isValidThemeId(parsed.defaultTheme) ? parsed.defaultTheme : undefined,
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt pointer file
+  }
+  return {};
+}
+
+function updateSettingsPointer(partial: Partial<SettingsPointer>): SettingsPointer {
+  const current = readSettingsPointer();
+  const next: SettingsPointer = {
+    ...current,
+    ...partial,
+  };
+  writeJsonAtomic(getPointerFile(), next);
+  return next;
+}
+
+export function getServerDefaultTheme(): ThemeId {
+  const raw = readSettingsPointer();
+  return raw.defaultTheme || 'light';
+}
+
+export function setServerDefaultTheme(theme: string): ThemeId {
+  if (!isValidThemeId(theme)) {
+    throw new Error(`Unsupported theme "${theme}".`);
+  }
+  updateSettingsPointer({ defaultTheme: theme });
+  return theme;
 }
 
 function isValidId(id: string): boolean {
@@ -68,11 +120,55 @@ function expandHome(inputPath: string): string {
   return trimmed;
 }
 
+function sanitizeFolderName(rawName: string, fallback: string): string {
+  const cleaned = String(rawName || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+function isDirectoryEffectivelyEmpty(dirPath: string): boolean {
+  if (!fs.existsSync(dirPath)) return true;
+  try {
+    const entries = fs
+      .readdirSync(dirPath)
+      .filter((name) => name !== '.DS_Store' && name !== 'Thumbs.db' && name !== 'desktop.ini');
+    return entries.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function pickUniqueSubfolder(parentDir: string, baseName: string): string {
+  const safeName = sanitizeFolderName(baseName, 'Codexia-Project');
+  let candidate = path.join(parentDir, safeName);
+  if (!fs.existsSync(candidate) || isDirectoryEffectivelyEmpty(candidate)) {
+    return candidate;
+  }
+  for (let i = 2; i <= 99; i++) {
+    candidate = path.join(parentDir, `${safeName}-${i}`);
+    if (!fs.existsSync(candidate) || isDirectoryEffectivelyEmpty(candidate)) {
+      return candidate;
+    }
+  }
+  return path.join(parentDir, `${safeName}-${Date.now().toString(36)}`);
+}
+
+function persistActiveDataDir(nextDir: string): void {
+  updateSettingsPointer({ dataDir: nextDir });
+  if (process.env.WIKI_DATA_DIR) {
+    process.env.WIKI_DATA_DIR = nextDir;
+  }
+}
+
 export function isDataDirLockedByEnv(): boolean {
   return process.env.LOCK_DATA_DIR === 'true';
 }
 
-export function getActiveDataDir(): string {
+export function getActiveDataDir(): string | null {
   if (process.env.WIKI_DATA_DIR && process.env.WIKI_DATA_DIR.trim()) {
     return path.resolve(expandHome(process.env.WIKI_DATA_DIR));
   }
@@ -81,13 +177,24 @@ export function getActiveDataDir(): string {
     if (fs.existsSync(pointerFile)) {
       const raw = JSON.parse(fs.readFileSync(pointerFile, 'utf8')) as Partial<SettingsPointer>;
       if (raw.dataDir && typeof raw.dataDir === 'string' && raw.dataDir.trim()) {
-        return path.resolve(expandHome(raw.dataDir));
+        const resolved = path.resolve(expandHome(raw.dataDir));
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+          return resolved;
+        }
       }
     }
   } catch {
-    // Fall back to default directory
+    // No saved project pointer yet
   }
-  return getDefaultDataDir();
+  return null;
+}
+
+export function requireActiveDataDir(): string {
+  const active = getActiveDataDir();
+  if (!active) {
+    throw new Error('No Codexia project is currently open. Start a new project or open an existing one first.');
+  }
+  return active;
 }
 
 export function validateProjectFolderPath(rawPath: string): string {
@@ -117,9 +224,11 @@ export function listDirectories(dirInput?: string): {
   suggestedCloudDirs: Array<{ label: string; fullPath: string }>;
 } {
   const homeDir = os.homedir();
-  const targetDir = dirInput && dirInput.trim()
-    ? path.resolve(expandHome(dirInput))
-    : getActiveDataDir();
+  const activeDir = getActiveDataDir();
+  const targetDir =
+    dirInput && dirInput.trim()
+      ? path.resolve(expandHome(dirInput))
+      : activeDir || getSuggestedProjectsBaseDir();
 
   let inspectDir = targetDir;
   if (!fs.existsSync(inspectDir) || !fs.statSync(inspectDir).isDirectory()) {
@@ -148,13 +257,15 @@ export function listDirectories(dirInput?: string): {
     directories = [];
   }
 
-  // Detect common cloud-sync folders on the host computer for one-click disaster-recovery convenience
   const cloudCandidates = [
     { label: 'Google Drive', path: path.join(homeDir, 'Google Drive') },
     { label: 'My Drive', path: path.join(homeDir, 'My Drive') },
     { label: 'OneDrive', path: path.join(homeDir, 'OneDrive') },
     { label: 'Dropbox', path: path.join(homeDir, 'Dropbox') },
-    { label: 'iCloud Drive', path: path.join(homeDir, 'Library', 'Mobile Documents', 'com~apple~CloudDocs') },
+    {
+      label: 'iCloud Drive',
+      path: path.join(homeDir, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'),
+    },
     { label: 'Documents', path: path.join(homeDir, 'Documents') },
   ];
 
@@ -185,13 +296,8 @@ function getRevisionsDir(dataDir: string): string {
   return path.join(dataDir, 'revisions');
 }
 
-function ensureFolderInitialized(dataDir: string): void {
-  fs.mkdirSync(getPagesDir(dataDir), { recursive: true });
-  fs.mkdirSync(getRevisionsDir(dataDir), { recursive: true });
-
-  const workspaceFile = path.join(dataDir, 'workspace.json');
+function writeFolderReadme(dataDir: string): void {
   const readmeFile = path.join(dataDir, 'README.txt');
-
   if (!fs.existsSync(readmeFile)) {
     fs.writeFileSync(
       readmeFile,
@@ -209,38 +315,53 @@ function ensureFolderInitialized(dataDir: string): void {
       'utf8'
     );
   }
+}
 
+function ensureFolderInitialized(dataDir: string, defaultWorkspaceName?: string): void {
+  fs.mkdirSync(getPagesDir(dataDir), { recursive: true });
+  fs.mkdirSync(getRevisionsDir(dataDir), { recursive: true });
+  writeFolderReadme(dataDir);
+
+  const workspaceFile = path.join(dataDir, 'workspace.json');
   if (!fs.existsSync(workspaceFile)) {
     const now = Date.now();
+    const fallbackName = path.basename(dataDir) || 'My World Codex';
     const profile: WorkspaceProfile = {
       ownerId: 'local',
-      workspaceName: 'Aethelgard Codex',
-      seeded: true,
+      workspaceName: (defaultWorkspaceName || fallbackName).trim().slice(0, 120) || 'My World Codex',
+      seeded: false,
       createdAt: now,
       updatedAt: now,
     };
     writeJsonAtomic(workspaceFile, profile);
-
-    const existingPageFiles = fs
-      .readdirSync(getPagesDir(dataDir))
-      .filter((f) => f.endsWith('.json') && !f.startsWith('.'));
-
-    if (existingPageFiles.length === 0) {
-      const starterPages = buildStarterPages('local');
-      for (const p of starterPages) {
-        const fullPage: WikiPage = { ...p, createdAt: now, updatedAt: now };
-        writeJsonAtomic(path.join(getPagesDir(dataDir), `${fullPage.id}.json`), fullPage);
-      }
-    }
   }
 }
 
-export function loadWorkspace(): {
-  dataDir: string;
-  profile: WorkspaceProfile;
-  pages: WikiPage[];
-} {
+export type LoadedWorkspaceResult =
+  | {
+      hasActiveProject: true;
+      dataDir: string;
+      profile: WorkspaceProfile;
+      pages: WikiPage[];
+    }
+  | {
+      hasActiveProject: false;
+      dataDir: '';
+      profile: null;
+      pages: WikiPage[];
+    };
+
+export function loadWorkspace(): LoadedWorkspaceResult {
   const dataDir = getActiveDataDir();
+  if (!dataDir) {
+    return {
+      hasActiveProject: false,
+      dataDir: '',
+      profile: null,
+      pages: [],
+    };
+  }
+
   ensureFolderInitialized(dataDir);
 
   const workspaceFile = path.join(dataDir, 'workspace.json');
@@ -261,7 +382,91 @@ export function loadWorkspace(): {
   }
 
   pages.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-  return { dataDir, profile, pages };
+  return { hasActiveProject: true, dataDir, profile, pages };
+}
+
+export function createNewProject(params: {
+  targetDir: string;
+  workspaceName?: string;
+}): LoadedWorkspaceResult {
+  if (isDataDirLockedByEnv()) {
+    throw new Error('Project folder is locked by LOCK_DATA_DIR=true in server environment.');
+  }
+
+  const chosenDir = validateProjectFolderPath(params.targetDir);
+  if (fs.existsSync(path.join(chosenDir, 'workspace.json'))) {
+    throw new Error(
+      'That folder already contains a Codexia project. Use "Open Existing Project" or choose another folder.'
+    );
+  }
+
+  const trimmedName = String(params.workspaceName || '').trim().slice(0, 120);
+  const finalDir = isDirectoryEffectivelyEmpty(chosenDir)
+    ? chosenDir
+    : pickUniqueSubfolder(chosenDir, trimmedName || 'Codexia-Project');
+
+  const finalName = trimmedName || path.basename(finalDir) || 'My World Codex';
+  ensureFolderInitialized(finalDir, finalName);
+  persistActiveDataDir(finalDir);
+  return loadWorkspace();
+}
+
+export function openExistingProject(targetDir: string): LoadedWorkspaceResult {
+  if (isDataDirLockedByEnv()) {
+    throw new Error('Project folder is locked by LOCK_DATA_DIR=true in server environment.');
+  }
+
+  const resolved = validateProjectFolderPath(targetDir);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error('Selected folder does not exist.');
+  }
+  if (!fs.existsSync(path.join(resolved, 'workspace.json'))) {
+    throw new Error(
+      'No Codexia project (workspace.json) was found in that folder. Choose an existing Codexia project folder, or use "Start New Project" instead.'
+    );
+  }
+
+  persistActiveDataDir(resolved);
+  return loadWorkspace();
+}
+
+export function deployExampleProject(targetDir?: string): LoadedWorkspaceResult {
+  if (isDataDirLockedByEnv()) {
+    throw new Error('Project folder is locked by LOCK_DATA_DIR=true in server environment.');
+  }
+
+  const baseDir =
+    targetDir && targetDir.trim()
+      ? validateProjectFolderPath(targetDir)
+      : getSuggestedProjectsBaseDir();
+
+  const finalDir =
+    targetDir && targetDir.trim() && isDirectoryEffectivelyEmpty(baseDir)
+      ? baseDir
+      : pickUniqueSubfolder(baseDir, 'Codexia-Example-Wiki');
+
+  fs.mkdirSync(getPagesDir(finalDir), { recursive: true });
+  fs.mkdirSync(getRevisionsDir(finalDir), { recursive: true });
+  writeFolderReadme(finalDir);
+
+  const now = Date.now();
+  const profile: WorkspaceProfile = {
+    ownerId: 'local',
+    workspaceName: 'Aethelgard Codex (Example)',
+    seeded: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  writeJsonAtomic(path.join(finalDir, 'workspace.json'), profile);
+
+  const starterPages = buildStarterPages('local');
+  for (const p of starterPages) {
+    const fullPage: WikiPage = { ...p, createdAt: now, updatedAt: now };
+    writeJsonAtomic(path.join(getPagesDir(finalDir), `${fullPage.id}.json`), fullPage);
+  }
+
+  persistActiveDataDir(finalDir);
+  return loadWorkspace();
 }
 
 export function setProjectFolder(params: {
@@ -275,9 +480,16 @@ export function setProjectFolder(params: {
   const prevDir = getActiveDataDir();
   const nextDir = validateProjectFolderPath(params.targetDir);
 
-  if (nextDir === prevDir) {
+  if (prevDir && nextDir === prevDir) {
     const loaded = loadWorkspace();
-    return { ...loaded, copiedCount: 0 };
+    if (loaded.hasActiveProject) {
+      return {
+        dataDir: loaded.dataDir,
+        profile: loaded.profile,
+        pages: loaded.pages,
+        copiedCount: 0,
+      };
+    }
   }
 
   fs.mkdirSync(getPagesDir(nextDir), { recursive: true });
@@ -286,7 +498,7 @@ export function setProjectFolder(params: {
   let copiedCount = 0;
   const targetHasWorkspace = fs.existsSync(path.join(nextDir, 'workspace.json'));
 
-  if (params.copyExistingData && !targetHasWorkspace && fs.existsSync(prevDir)) {
+  if (params.copyExistingData && !targetHasWorkspace && prevDir && fs.existsSync(prevDir)) {
     const prevWorkspace = path.join(prevDir, 'workspace.json');
     if (fs.existsSync(prevWorkspace)) {
       fs.copyFileSync(prevWorkspace, path.join(nextDir, 'workspace.json'));
@@ -307,19 +519,22 @@ export function setProjectFolder(params: {
   }
 
   ensureFolderInitialized(nextDir);
-  writeJsonAtomic(getPointerFile(), { dataDir: nextDir });
-
-  // Note: If WIKI_DATA_DIR was set in process.env during runtime, update it in memory so this session switches cleanly
-  if (process.env.WIKI_DATA_DIR) {
-    process.env.WIKI_DATA_DIR = nextDir;
-  }
+  persistActiveDataDir(nextDir);
 
   const loaded = loadWorkspace();
-  return { ...loaded, copiedCount };
+  if (!loaded.hasActiveProject) {
+    throw new Error('Unable to load project folder.');
+  }
+  return {
+    dataDir: loaded.dataDir,
+    profile: loaded.profile,
+    pages: loaded.pages,
+    copiedCount,
+  };
 }
 
 export function updateWorkspaceName(name: string): WorkspaceProfile {
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   ensureFolderInitialized(dataDir);
   const workspaceFile = path.join(dataDir, 'workspace.json');
   const current = JSON.parse(fs.readFileSync(workspaceFile, 'utf8')) as WorkspaceProfile;
@@ -343,7 +558,7 @@ export function createPage(input: {
   plainText: string;
   linkedPageIds: string[];
 }): WikiPage {
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   ensureFolderInitialized(dataDir);
 
   const id =
@@ -375,7 +590,10 @@ export function createPage(input: {
     updatedAt: now,
   };
 
-  const targetFile = assertSafePathInside(getPagesDir(dataDir), path.join(getPagesDir(dataDir), `${id}.json`));
+  const targetFile = assertSafePathInside(
+    getPagesDir(dataDir),
+    path.join(getPagesDir(dataDir), `${id}.json`)
+  );
   writeJsonAtomic(targetFile, page);
   return page;
 }
@@ -393,7 +611,7 @@ export function updatePage(
   if (!isValidId(pageId)) {
     throw new Error('Invalid page ID.');
   }
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   const targetFile = assertSafePathInside(
     getPagesDir(dataDir),
     path.join(getPagesDir(dataDir), `${pageId}.json`)
@@ -431,7 +649,7 @@ export function updatePage(
 export function reorderPages(
   moves: Array<{ pageId: string; parentId: string; order: number }>
 ): void {
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   const pagesDir = getPagesDir(dataDir);
   const now = Date.now();
 
@@ -451,7 +669,7 @@ export function reorderPages(
 }
 
 export function deletePages(pageIds: string[]): void {
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   const pagesDir = getPagesDir(dataDir);
   const revsDir = getRevisionsDir(dataDir);
 
@@ -472,7 +690,7 @@ export function listRevisions(pageId: string): PageRevision[] {
   if (!isValidId(pageId)) {
     throw new Error('Invalid page ID.');
   }
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   const pageRevDir = assertSafePathInside(
     getRevisionsDir(dataDir),
     path.join(getRevisionsDir(dataDir), pageId)
@@ -503,7 +721,7 @@ export function createRevision(params: {
   if (!isValidId(params.pageId)) {
     throw new Error('Invalid page ID.');
   }
-  const dataDir = getActiveDataDir();
+  const dataDir = requireActiveDataDir();
   const pageRevDir = assertSafePathInside(
     getRevisionsDir(dataDir),
     path.join(getRevisionsDir(dataDir), params.pageId)

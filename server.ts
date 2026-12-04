@@ -1,8 +1,10 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import type http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { ThemeId } from './src/types/wiki';
 import {
   formatAiError,
   generateAiCompletion,
@@ -21,16 +23,20 @@ import {
 } from './server/envReload';
 import { refreshAiLoreSummaries, syncLocalLoreIndex } from './server/summaryIndex';
 import {
+  createNewProject,
   createPage,
   createRevision,
   deletePages,
+  deployExampleProject,
   getActiveDataDir,
+  getServerDefaultTheme,
   isDataDirLockedByEnv,
-  listDirectories,
   listRevisions,
   loadWorkspace,
+  openExistingProject,
   reorderPages,
   setProjectFolder,
+  setServerDefaultTheme,
   updatePage,
   updateWorkspaceName,
 } from './server/localStore';
@@ -111,15 +117,21 @@ export interface StartCodexiaServerOptions {
   host?: string;
   distDir?: string;
   allowPortFallback?: boolean;
+  allowExternalAccess?: boolean;
 }
 
 export interface CodexiaServerStatus {
+  hasActiveProject: boolean;
+  projectName: string;
   dataDir: string;
   dataDirLocked: boolean;
   pageCount: number;
   envFilePath: string;
   envFileExists: boolean;
   passwordProtected: boolean;
+  allowExternalAccess: boolean;
+  bindHost: string;
+  defaultTheme: ThemeId;
   ai: ReturnType<typeof getActiveAiInfo>;
 }
 
@@ -129,6 +141,21 @@ export interface CodexiaServerHandle {
   getStatus: () => CodexiaServerStatus;
   reloadEnv: () => CodexiaServerStatus;
   setProjectFolder: (targetDir: string, copyExistingData?: boolean) => CodexiaServerStatus;
+  createNewProject: (targetDir: string, workspaceName?: string) => CodexiaServerStatus;
+  openExistingProject: (targetDir: string) => CodexiaServerStatus;
+  deployExampleProject: (targetDir?: string) => CodexiaServerStatus;
+  setDefaultTheme: (theme: string) => CodexiaServerStatus;
+  setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
+}
+
+function isLoopbackAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return (
+    addr === '127.0.0.1' ||
+    addr === '::1' ||
+    addr === '::ffff:127.0.0.1' ||
+    addr.startsWith('127.')
+  );
 }
 
 export async function startCodexiaServer(
@@ -136,41 +163,63 @@ export async function startCodexiaServer(
 ): Promise<CodexiaServerHandle> {
   startEnvFileWatcher();
 
+  let currentAllowExternal =
+    typeof options.allowExternalAccess === 'boolean'
+      ? options.allowExternalAccess
+      : options.host !== '127.0.0.1';
+  let currentBindHost = options.host || (currentAllowExternal ? '0.0.0.0' : '127.0.0.1');
+
   const app = express();
   app.use(express.json({ limit: '6mb' }));
+
+  // Defense-in-depth guard: block non-loopback sockets whenever external access is turned off
+  app.use((req, res, next) => {
+    if (!currentAllowExternal && !isLoopbackAddress(req.socket.remoteAddress)) {
+      res.status(403).json({
+        error: 'External access is disabled. Enable it in the Codexia Server Control Panel.',
+      });
+      return;
+    }
+    next();
+  });
+
+  const blockWebServerAdmin: express.RequestHandler = (_req, res) => {
+    res.status(403).json({
+      error:
+        'Project and server settings are managed exclusively through the Codexia Server Control Panel.',
+    });
+  };
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
+  const getProjectKey = (dir: string | null): string =>
+    dir ? crypto.createHash('sha256').update(dir).digest('hex').slice(0, 12) : '';
+
   // Public non-secret config endpoint (auto-checks .env for live updates)
   app.get('/api/config', (req, res) => {
-    const envStatus = reloadEnvFileIfChanged();
+    reloadEnvFileIfChanged();
     const protectedMode = isPasswordProtected();
     const authenticated = !protectedMode || verifySessionToken(extractBearerToken(req));
+    const activeDir = getActiveDataDir();
     res.json({
       passwordProtected: protectedMode,
       authenticated,
-      dataDir: authenticated ? getActiveDataDir() : '',
-      dataDirLocked: isDataDirLockedByEnv(),
-      envFilePath: authenticated ? envStatus.envFilePath : '',
-      envFileExists: authenticated ? envStatus.exists : false,
+      hasActiveProject: Boolean(activeDir),
+      projectKey: getProjectKey(activeDir),
+      desktopManaged: true,
+      defaultTheme: getServerDefaultTheme(),
+      dataDir: '',
+      dataDirLocked: true,
+      envFilePath: '',
+      envFileExists: false,
       ai: getActiveAiInfo(),
     });
   });
 
-  // Manual .env reload trigger (for immediate confirmation after saving .env externally)
-  app.post('/api/config/reload-env', requireAppAuth, (_req, res) => {
-    const envStatus = reloadEnvFileIfChanged(true);
-    res.json({
-      ok: true,
-      envFilePath: envStatus.envFilePath || getActiveEnvFilePath(),
-      envFileExists: envStatus.exists,
-      passwordProtected: isPasswordProtected(),
-      dataDirLocked: isDataDirLockedByEnv(),
-      ai: getActiveAiInfo(),
-    });
-  });
+  // Manual .env reload trigger (managed exclusively in Server Control Panel)
+  app.post('/api/config/reload-env', requireAppAuth, blockWebServerAdmin);
 
   // Optional self-hosted password unlock
   app.post('/api/auth/login', (req, res) => {
@@ -192,12 +241,16 @@ export async function startCodexiaServer(
   // =========================================================================
   app.get('/api/workspace', requireAppAuth, (_req, res) => {
     try {
-      const envStatus = reloadEnvFileIfChanged();
+      reloadEnvFileIfChanged();
       const data = loadWorkspace();
       res.json({
         ...data,
-        dataDirLocked: isDataDirLockedByEnv(),
-        envFilePath: envStatus.envFilePath,
+        projectKey: getProjectKey(getActiveDataDir()),
+        dataDir: '',
+        dataDirLocked: true,
+        desktopManaged: true,
+        defaultTheme: getServerDefaultTheme(),
+        envFilePath: '',
         ai: getActiveAiInfo(),
       });
     } catch (err) {
@@ -219,38 +272,12 @@ export async function startCodexiaServer(
     }
   });
 
-  app.get('/api/fs/browse', requireAppAuth, (req, res) => {
-    if (isDataDirLockedByEnv()) {
-      res.status(403).json({ error: 'Directory browsing is disabled while LOCK_DATA_DIR=true.' });
-      return;
-    }
-    try {
-      const dir = typeof req.query.dir === 'string' ? req.query.dir : undefined;
-      res.json(listDirectories(dir));
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Unable to browse directory.',
-      });
-    }
-  });
-
-  app.post('/api/workspace/folder', requireAppAuth, (req, res) => {
-    try {
-      const { targetDir, copyExistingData } = req.body as {
-        targetDir?: string;
-        copyExistingData?: boolean;
-      };
-      const result = setProjectFolder({
-        targetDir: String(targetDir || ''),
-        copyExistingData: copyExistingData !== false,
-      });
-      res.json(result);
-    } catch (err) {
-      res.status(400).json({
-        error: err instanceof Error ? err.message : 'Failed to change project folder.',
-      });
-    }
-  });
+  // Project creation, opening, example deployment, and host browsing are restricted to the Desktop Server Control Panel
+  app.get('/api/fs/browse', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/folder', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/new', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/open', requireAppAuth, blockWebServerAdmin);
+  app.post('/api/workspace/deploy-example', requireAppAuth, blockWebServerAdmin);
 
   app.post('/api/pages', requireAppAuth, (req, res) => {
     try {
@@ -374,8 +401,12 @@ export async function startCodexiaServer(
   // =========================================================================
   app.get('/api/index', requireAppAuth, (_req, res) => {
     try {
-      const { dataDir, pages } = loadWorkspace();
-      const { status } = syncLocalLoreIndex(pages, dataDir);
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Codexia project is currently open.' });
+        return;
+      }
+      const { status } = syncLocalLoreIndex(loaded.pages, loaded.dataDir);
       res.json({ status });
     } catch (err) {
       res.status(500).json({
@@ -388,11 +419,15 @@ export async function startCodexiaServer(
     try {
       reloadEnvFileIfChanged();
       const { force } = (req.body || {}) as { force?: boolean };
-      const { dataDir, pages } = loadWorkspace();
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Codexia project is currently open.' });
+        return;
+      }
       const result = await refreshAiLoreSummaries({
-        pages,
+        pages: loaded.pages,
         force: Boolean(force),
-        dataDir,
+        dataDir: loaded.dataDir,
       });
       res.json(result);
     } catch (err) {
@@ -472,7 +507,12 @@ export async function startCodexiaServer(
         return;
       }
 
-      const { dataDir, pages } = loadWorkspace();
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Codexia project is currently open.' });
+        return;
+      }
+      const { dataDir, pages } = loaded;
       const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
       const effectiveLookupMode = lookupMode === 'auto' ? 'auto' : 'ask-first';
       const trimmedMessages: AiChatTurn[] = messages.slice(-16).map((m) => ({
@@ -607,7 +647,12 @@ export async function startCodexiaServer(
         return;
       }
 
-      const { dataDir, pages } = loadWorkspace();
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.status(400).json({ error: 'No Codexia project is currently open.' });
+        return;
+      }
+      const { dataDir, pages } = loaded;
       const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
       const retrieval = buildLocalContextualWikiContext({
         query: `${instruction} ${selectedText.slice(0, 600)}`,
@@ -666,19 +711,25 @@ export async function startCodexiaServer(
     });
   }
 
-  const targetHost = options.host || '0.0.0.0';
   const preferredPort = typeof options.port === 'number' ? options.port : PORT;
+  let activeHttpServer: http.Server | null = null;
+  let activeBoundPort = preferredPort;
 
-  const getStatus = () => {
+  const getStatus = (): CodexiaServerStatus => {
     const envStatus = reloadEnvFileIfChanged();
-    const { pages } = loadWorkspace();
+    const loaded = loadWorkspace();
     return {
-      dataDir: getActiveDataDir(),
+      hasActiveProject: loaded.hasActiveProject,
+      projectName: loaded.profile?.workspaceName || '',
+      dataDir: loaded.dataDir || '',
       dataDirLocked: isDataDirLockedByEnv(),
-      pageCount: pages.length,
+      pageCount: loaded.pages.length,
       envFilePath: envStatus.envFilePath || getActiveEnvFilePath(),
       envFileExists: envStatus.exists,
       passwordProtected: isPasswordProtected(),
+      allowExternalAccess: currentAllowExternal,
+      bindHost: currentBindHost,
+      defaultTheme: getServerDefaultTheme(),
       ai: getActiveAiInfo(),
     };
   };
@@ -693,34 +744,101 @@ export async function startCodexiaServer(
     return getStatus();
   };
 
-  const listenOnPort = (portToTry: number): Promise<CodexiaServerHandle> =>
+  const createProjectHandle = (targetDir: string, workspaceName?: string) => {
+    createNewProject({ targetDir, workspaceName });
+    return getStatus();
+  };
+
+  const openProjectHandle = (targetDir: string) => {
+    openExistingProject(targetDir);
+    return getStatus();
+  };
+
+  const deployExampleHandle = (targetDir?: string) => {
+    deployExampleProject(targetDir);
+    return getStatus();
+  };
+
+  const updateDefaultThemeHandle = (theme: string) => {
+    setServerDefaultTheme(theme);
+    return getStatus();
+  };
+
+  const closeCurrentHttpServer = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (!activeHttpServer) {
+        resolve();
+        return;
+      }
+      const srv = activeHttpServer;
+      activeHttpServer = null;
+      if (typeof srv.closeAllConnections === 'function') {
+        srv.closeAllConnections();
+      }
+      srv.close(() => resolve());
+    });
+
+  const bindHttpServer = (portToTry: number, hostToBind: string): Promise<number> =>
     new Promise((resolve, reject) => {
-      const httpServer = app.listen(portToTry, targetHost, () => {
+      const httpServer = app.listen(portToTry, hostToBind, () => {
         const addr = httpServer.address();
         const boundPort = typeof addr === 'object' && addr ? addr.port : portToTry;
-        console.log(`Codexia local server listening on http://${targetHost}:${boundPort}`);
-        console.log(`Project folder: ${getActiveDataDir()}`);
-        resolve({
-          port: boundPort,
-          close: () => {
-            httpServer.close();
-          },
-          getStatus,
-          reloadEnv,
-          setProjectFolder: changeFolder,
-        });
+        activeHttpServer = httpServer;
+        activeBoundPort = boundPort;
+        currentBindHost = hostToBind;
+        console.log(`Codexia local server listening on http://${hostToBind}:${boundPort}`);
+        console.log(`Project folder: ${getActiveDataDir() || '(none selected yet)'}`);
+        resolve(boundPort);
       });
 
       httpServer.once('error', (err: NodeJS.ErrnoException) => {
         if (err.code === 'EADDRINUSE' && options.allowPortFallback && portToTry !== 0) {
-          listenOnPort(0).then(resolve, reject);
+          bindHttpServer(0, hostToBind).then(resolve, reject);
           return;
         }
         reject(err);
       });
     });
 
-  return listenOnPort(preferredPort);
+  const setAllowExternalAccessHandle = async (allow: boolean): Promise<CodexiaServerStatus> => {
+    const nextAllow = Boolean(allow);
+    const nextHost = nextAllow ? '0.0.0.0' : '127.0.0.1';
+    if (nextAllow === currentAllowExternal && nextHost === currentBindHost && activeHttpServer) {
+      return getStatus();
+    }
+    const prevAllow = currentAllowExternal;
+    const prevHost = currentBindHost;
+    currentAllowExternal = nextAllow;
+    await closeCurrentHttpServer();
+    try {
+      await bindHttpServer(activeBoundPort, nextHost);
+    } catch (err) {
+      // Roll back to previous binding if OS refuses the new interface
+      currentAllowExternal = prevAllow;
+      await bindHttpServer(activeBoundPort, prevHost).catch(() => undefined);
+      throw err;
+    }
+    return getStatus();
+  };
+
+  await bindHttpServer(preferredPort, currentBindHost);
+
+  return {
+    get port() {
+      return activeBoundPort;
+    },
+    close: () => {
+      void closeCurrentHttpServer();
+    },
+    getStatus,
+    reloadEnv,
+    setProjectFolder: changeFolder,
+    createNewProject: createProjectHandle,
+    openExistingProject: openProjectHandle,
+    deployExampleProject: deployExampleHandle,
+    setDefaultTheme: updateDefaultThemeHandle,
+    setAllowExternalAccess: setAllowExternalAccessHandle,
+  };
 }
 
 if (process.env.CODEXIA_EMBEDDED !== 'true') {

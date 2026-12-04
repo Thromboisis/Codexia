@@ -4,11 +4,11 @@ import {
   ChevronDown,
   ChevronRight,
   FilePlus2,
-  FolderOpen,
   FolderPlus,
   GripVertical,
   Lock,
   Moon,
+  Palette,
   Plus,
   Search,
   Settings,
@@ -17,15 +17,21 @@ import {
   X,
 } from 'lucide-react';
 import { buildPageTree, isDescendant } from '../lib/wikiUtils';
-import type { PageKind, ThemeMode, WikiPage, WikiTreeNode } from '../types/wiki';
+import {
+  isDarkTheme,
+  WIKI_THEMES,
+  type PageKind,
+  type ThemeId,
+  type WikiPage,
+  type WikiTreeNode,
+} from '../types/wiki';
 
 interface SidebarProps {
   workspaceName: string;
-  dataDir: string;
   passwordProtected: boolean;
   pages: WikiPage[];
   activePageId: string | null;
-  theme: ThemeMode;
+  theme: ThemeId;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectPage: (pageId: string) => void;
@@ -37,16 +43,8 @@ interface SidebarProps {
   onLockWorkspace: () => void;
 }
 
-function getShortFolderLabel(fullPath: string): string {
-  if (!fullPath) return 'Local Folder';
-  const parts = fullPath.split(/[\\/]+/).filter(Boolean);
-  if (parts.length <= 2) return fullPath;
-  return `…/${parts.slice(-2).join('/')}`;
-}
-
 export const Sidebar: React.FC<SidebarProps> = ({
   workspaceName,
-  dataDir,
   passwordProtected,
   pages,
   activePageId,
@@ -263,12 +261,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const darkActive = isDarkTheme(theme);
+  const activeThemeLabel = WIKI_THEMES.find((t) => t.id === theme)?.label || 'Daylight';
+
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#f6f8fa] dark:bg-[#161b22] border-r border-slate-200 dark:border-slate-800/90 text-slate-900 dark:text-slate-100">
+    <div className="flex flex-col h-full cx-sidebar border-r cx-border">
       {/* Workspace Header */}
-      <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800/80">
+      <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b cx-border">
         <div className="flex items-center gap-2 min-w-0">
-          <BookOpen className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 shrink-0" />
+          <BookOpen className="w-4 h-4 text-[var(--cx-accent)] shrink-0" />
           <span className="font-display font-semibold text-base truncate">{workspaceName}</span>
         </div>
         <button
@@ -366,13 +367,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom Creation & Local Folder Controls */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
+      {/* Bottom Creation & Theme/Settings Controls */}
+      <div className="p-3 border-t cx-border space-y-2">
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             onClick={() => onCreatePage('', 'collection')}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[38px] whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas hover:opacity-90 transition-colors min-h-[38px] whitespace-nowrap"
           >
             <FolderPlus className="w-3.5 h-3.5 shrink-0" />
             <span>Collection</span>
@@ -380,7 +381,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => onCreatePage(activePageId || '', 'page')}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors min-h-[38px] whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg cx-accent-btn transition-colors min-h-[38px] whitespace-nowrap"
           >
             <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
             <span>New Page</span>
@@ -391,15 +392,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="min-w-0 flex-1 text-left px-1.5 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
-            title={`Project folder: ${dataDir}`}
+            className="min-w-0 flex-1 text-left px-1.5 py-1 rounded-md hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+            title="Change theme or export workspace"
           >
-            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-              <FolderOpen className="w-3.5 h-3.5 text-[#1a73e8] dark:text-blue-400 shrink-0" />
-              <span className="truncate font-mono text-[11px]">{getShortFolderLabel(dataDir)}</span>
+            <div className="flex items-center gap-1.5 text-xs font-medium truncate">
+              <Palette className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+              <span className="truncate">{activeThemeLabel}</span>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-              Change project folder
+            <div className="text-[11px] opacity-65 truncate mt-0.5">
+              Theme &amp; export settings
             </div>
           </button>
 
@@ -408,7 +409,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 type="button"
                 onClick={onLockWorkspace}
-                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+                className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
                 title="Lock workspace"
                 aria-label="Lock workspace"
               >
@@ -418,17 +419,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={onToggleTheme}
-              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              aria-label="Toggle color theme"
+              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+              title={darkActive ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+              aria-label="Toggle light or dark theme"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <button
               type="button"
               onClick={onOpenSettings}
-              className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title="Project Folder, AI & Export Settings"
+              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+              title="Workspace & Theme Settings"
               aria-label="Open workspace settings"
             >
               <Settings className="w-4 h-4" />

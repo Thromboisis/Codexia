@@ -1,5 +1,74 @@
 export type PageKind = 'collection' | 'page';
-export type ThemeMode = 'light' | 'dark';
+export type ThemeId = 'light' | 'parchment' | 'sage' | 'dark' | 'midnight' | 'tavern';
+export type ThemeMode = ThemeId;
+
+export interface WikiThemeOption {
+  id: ThemeId;
+  label: string;
+  description: string;
+  isDark: boolean;
+  swatches: {
+    bg: string;
+    sidebar: string;
+    accent: string;
+    text: string;
+  };
+}
+
+export const WIKI_THEMES: WikiThemeOption[] = [
+  {
+    id: 'light',
+    label: 'Daylight',
+    description: 'Crisp white canvas with clean slate chrome',
+    isDark: false,
+    swatches: { bg: '#ffffff', sidebar: '#f6f8fa', accent: '#1a73e8', text: '#0f172a' },
+  },
+  {
+    id: 'parchment',
+    label: 'Parchment',
+    description: 'Warm archival cream and burnished sepia ink',
+    isDark: false,
+    swatches: { bg: '#faf6ee', sidebar: '#f1eadc', accent: '#b45309', text: '#2c241b' },
+  },
+  {
+    id: 'sage',
+    label: 'Botanical',
+    description: 'Soft moss-tinted paper with deep forest accents',
+    isDark: false,
+    swatches: { bg: '#f4f7f4', sidebar: '#e7efe8', accent: '#15803d', text: '#182b20' },
+  },
+  {
+    id: 'dark',
+    label: 'Obsidian',
+    description: 'Deep charcoal dark mode for focused writing',
+    isDark: true,
+    swatches: { bg: '#0d1117', sidebar: '#161b22', accent: '#3b82f6', text: '#f0f6fc' },
+  },
+  {
+    id: 'midnight',
+    label: 'Midnight Ink',
+    description: 'Starlit indigo surfaces with violet accents',
+    isDark: true,
+    swatches: { bg: '#0b1020', sidebar: '#121933', accent: '#818cf8', text: '#e2e8f0' },
+  },
+  {
+    id: 'tavern',
+    label: 'Hearthstone',
+    description: 'Warm espresso tones with amber candlelight highlights',
+    isDark: true,
+    swatches: { bg: '#181412', sidebar: '#221c19', accent: '#d97706', text: '#ede6dc' },
+  },
+];
+
+export const VALID_THEME_IDS: ReadonlySet<string> = new Set(WIKI_THEMES.map((t) => t.id));
+
+export function isValidThemeId(value: unknown): value is ThemeId {
+  return typeof value === 'string' && VALID_THEME_IDS.has(value);
+}
+
+export function isDarkTheme(theme: ThemeId): boolean {
+  return theme === 'dark' || theme === 'midnight' || theme === 'tavern';
+}
 
 export const BLUEPRINT_LIMITS = {
   MAX_ID_LEN: 128,
@@ -153,6 +222,10 @@ export interface ActiveAiConfigInfo {
 export interface ServerConfigInfo {
   passwordProtected: boolean;
   authenticated: boolean;
+  hasActiveProject: boolean;
+  projectKey?: string;
+  desktopManaged: boolean;
+  defaultTheme: ThemeId;
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;

@@ -17,12 +17,11 @@ import {
   fetchServerConfig,
   loadLocalWorkspace,
   loginWithPassword,
-  reloadServerEnv,
   reorderLocalPages,
   saveLocalRevision,
-  switchProjectFolder,
   updateLocalPageContent,
   updateLocalWorkspaceName,
+  type LoadedWorkspacePayload,
 } from './lib/storageService';
 import {
   extractLinkedPageIds,
@@ -33,6 +32,7 @@ import {
   sanitizeWikiHtml,
 } from './lib/wikiUtils';
 import { LoginScreen } from './components/LoginScreen';
+import { ProjectLauncher } from './components/ProjectLauncher';
 import { Sidebar } from './components/Sidebar';
 import { WikiEditor, type WikiEditorHandle } from './components/editor/WikiEditor';
 import { GeminiPanel } from './components/GeminiPanel';
@@ -41,28 +41,29 @@ import {
   RevisionHistoryModal,
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
-import type {
-  ActiveAiConfigInfo,
-  AiLookupMode,
-  PageKind,
-  PageRevision,
-  ThemeMode,
-  WikiPage,
-  WorkspaceProfile,
+import {
+  isDarkTheme,
+  isValidThemeId,
+  type ActiveAiConfigInfo,
+  type AiLookupMode,
+  type PageKind,
+  type PageRevision,
+  type ThemeId,
+  type WikiPage,
+  type WorkspaceProfile,
 } from './types/wiki';
 
-const THEME_STORAGE_KEY = 'codexia_theme_v1';
+const THEME_STORAGE_KEY = 'codexia_theme_v2';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 
-function getInitialTheme(): ThemeMode {
+function getCachedUserTheme(): ThemeId | null {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'dark' || saved === 'light') return saved;
-    if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
+    if (isValidThemeId(saved)) return saved;
   } catch {
-    // default light
+    // ignore storage restrictions
   }
-  return 'light';
+  return null;
 }
 
 function getInitialLookupMode(): AiLookupMode {
@@ -76,16 +77,17 @@ function getInitialLookupMode(): AiLookupMode {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('light');
+  const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
+  const theme: ThemeId = userTheme || serverDefaultTheme;
   const [bootState, setBootState] = useState<'loading' | 'locked' | 'ready'>('loading');
   const [passwordProtected, setPasswordProtected] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const [dataDir, setDataDir] = useState('');
-  const [dataDirLocked, setDataDirLocked] = useState(false);
-  const [envFilePath, setEnvFilePath] = useState('');
+  const [hasActiveProject, setHasActiveProject] = useState(false);
+  const [projectKey, setProjectKey] = useState('');
   const [aiInfo, setAiInfo] = useState<ActiveAiConfigInfo | null>(null);
   const [profile, setProfile] = useState<WorkspaceProfile | null>(null);
   const [pages, setPages] = useState<WikiPage[]>([]);
@@ -111,24 +113,39 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const titleTimerRef = useRef<number | null>(null);
 
-  // Sync Tailwind v4 `.dark` class on <html>
+  // Sync data-theme attribute and Tailwind v4 `.dark` class on <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === 'dark') {
+    root.setAttribute('data-theme', theme);
+    if (isDarkTheme(theme)) {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
     }
+  }, [theme]);
+
+  const handleSelectTheme = useCallback((nextTheme: ThemeId) => {
+    setUserTheme(nextTheme);
     try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
+      localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
     } catch {
       // ignore
     }
-  }, [theme]);
+  }, []);
+
+  const handleResetThemeToDefault = useCallback(() => {
+    setUserTheme(null);
+    try {
+      localStorage.removeItem(THEME_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+    const nextTheme: ThemeId = isDarkTheme(theme) ? 'light' : 'dark';
+    handleSelectTheme(nextTheme);
+  }, [theme, handleSelectTheme]);
 
   const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
     setLookupMode(mode);
@@ -235,32 +252,30 @@ export default function App() {
     };
   }, [handleGoBack, handleGoForward]);
 
+  const applyLoadedWorkspace = useCallback(
+    (ws: LoadedWorkspacePayload) => {
+      setHasActiveProject(ws.hasActiveProject);
+      setProjectKey(ws.projectKey || '');
+      if (isValidThemeId(ws.defaultTheme)) setServerDefaultTheme(ws.defaultTheme);
+      setProfile(ws.profile);
+      setPages(ws.pages);
+      setAiInfo(ws.ai);
+      if (ws.hasActiveProject) {
+        const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
+        const initialId = preferred?.id || ws.pages[0]?.id || null;
+        resetNavHistory(initialId);
+      } else {
+        resetNavHistory(null);
+      }
+      setBootState('ready');
+    },
+    [resetNavHistory]
+  );
+
   const hydrateWorkspace = useCallback(async () => {
     const ws = await loadLocalWorkspace();
-    setDataDir(ws.dataDir);
-    setDataDirLocked(ws.dataDirLocked);
-    if (ws.envFilePath) setEnvFilePath(ws.envFilePath);
-    setProfile(ws.profile);
-    setPages(ws.pages);
-    setAiInfo(ws.ai);
-    const preferred = ws.pages.find((p) => p.id === 'page-major-factions');
-    const initialId = preferred?.id || ws.pages[0]?.id || null;
-    resetNavHistory(initialId);
-    setBootState('ready');
-  }, [resetNavHistory]);
-
-  const handleReloadEnv = useCallback(async () => {
-    const res = await reloadServerEnv();
-    setAiInfo(res.ai);
-    setPasswordProtected(res.passwordProtected);
-    setDataDirLocked(res.dataDirLocked);
-    if (res.envFilePath) setEnvFilePath(res.envFilePath);
-    return {
-      ai: res.ai,
-      envFilePath: res.envFilePath,
-      envFileExists: res.envFileExists,
-    };
-  }, []);
+    applyLoadedWorkspace(ws);
+  }, [applyLoadedWorkspace]);
 
   // Boot: check server config & load local project folder immediately unless APP_PASSWORD is enabled
   useEffect(() => {
@@ -270,8 +285,7 @@ export default function App() {
         const cfg = await fetchServerConfig();
         if (cancelled) return;
         setPasswordProtected(cfg.passwordProtected);
-        setDataDirLocked(cfg.dataDirLocked);
-        if (cfg.envFilePath) setEnvFilePath(cfg.envFilePath);
+        if (isValidThemeId(cfg.defaultTheme)) setServerDefaultTheme(cfg.defaultTheme);
         setAiInfo(cfg.ai);
         if (cfg.passwordProtected && !cfg.authenticated) {
           setBootState('locked');
@@ -290,20 +304,29 @@ export default function App() {
     };
   }, [hydrateWorkspace]);
 
-  // Refresh live .env config status whenever Settings modal opens
+  // Auto-sync if user switches project or changes server default theme from the Desktop Control Panel
   useEffect(() => {
-    if (!settingsModalOpen || bootState !== 'ready') return;
-    void fetchServerConfig()
-      .then((cfg) => {
-        setAiInfo(cfg.ai);
-        setPasswordProtected(cfg.passwordProtected);
-        setDataDirLocked(cfg.dataDirLocked);
-        if (cfg.envFilePath) setEnvFilePath(cfg.envFilePath);
-      })
-      .catch(() => {
-        // non-fatal
-      });
-  }, [settingsModalOpen, bootState]);
+    if (bootState !== 'ready') return;
+    const onFocus = () => {
+      void fetchServerConfig()
+        .then((cfg) => {
+          setAiInfo(cfg.ai);
+          setPasswordProtected(cfg.passwordProtected);
+          if (isValidThemeId(cfg.defaultTheme)) setServerDefaultTheme(cfg.defaultTheme);
+          if (
+            cfg.hasActiveProject !== hasActiveProject ||
+            (cfg.projectKey !== undefined && cfg.projectKey !== projectKey)
+          ) {
+            void hydrateWorkspace();
+          }
+        })
+        .catch(() => {
+          // ignore transient disconnects
+        });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [bootState, hasActiveProject, projectKey, hydrateWorkspace]);
 
   // Fetch revision history from disk whenever active page changes
   useEffect(() => {
@@ -601,22 +624,10 @@ export default function App() {
       );
   }, []);
 
-  const handleChangeProjectFolder = useCallback(
-    async (targetDir: string, copyExistingData: boolean) => {
-      const res = await switchProjectFolder({ targetDir, copyExistingData });
-      setDataDir(res.dataDir);
-      setProfile(res.profile);
-      setPages(res.pages);
-      const preferred = res.pages.find((p) => p.id === 'page-major-factions');
-      resetNavHistory(preferred?.id || res.pages[0]?.id || null);
-    },
-    [resetNavHistory]
-  );
-
   if (bootState === 'loading') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#0d1117] text-slate-600 dark:text-slate-300 text-sm">
-        Loading local wiki…
+      <div className="min-h-screen flex items-center justify-center cx-canvas text-sm opacity-75">
+        Loading wiki…
       </div>
     );
   }
@@ -633,16 +644,25 @@ export default function App() {
     );
   }
 
+  if (!hasActiveProject) {
+    return (
+      <ProjectLauncher
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onRefreshStatus={hydrateWorkspace}
+      />
+    );
+  }
+
   const wordCount = activePage?.plainText
     ? activePage.plainText.trim().split(/\s+/).filter(Boolean).length
     : 0;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex cx-canvas">
       {(sidebarDesktopOpen || sidebarMobileOpen) && (
         <Sidebar
           workspaceName={profile?.workspaceName || 'Codexia'}
-          dataDir={dataDir}
           passwordProtected={passwordProtected}
           pages={pages}
           activePageId={activePageId}
@@ -662,7 +682,7 @@ export default function App() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <header className="h-14 shrink-0 px-3 sm:px-5 border-b border-slate-200 dark:border-slate-800/90 flex items-center justify-between gap-4 bg-white dark:bg-[#0d1117]">
+        <header className="h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
@@ -823,8 +843,12 @@ export default function App() {
                       <span className="font-mono tabular-nums">
                         Saved {formatRelativeTime(activePage.updatedAt)}
                       </span>
-                      <span aria-hidden="true">·</span>
-                      <span>Local Project Folder</span>
+                      {profile?.workspaceName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{profile.workspaceName}</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -914,16 +938,12 @@ export default function App() {
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
         workspaceName={profile?.workspaceName || 'Codexia'}
-        dataDir={dataDir}
-        dataDirLocked={dataDirLocked}
-        passwordProtected={passwordProtected}
-        envFilePath={envFilePath}
-        aiInfo={aiInfo}
-        onReloadEnv={handleReloadEnv}
         onRenameWorkspace={handleRenameWorkspace}
-        onChangeProjectFolder={handleChangeProjectFolder}
         theme={theme}
-        onToggleTheme={toggleTheme}
+        serverDefaultTheme={serverDefaultTheme}
+        hasCustomTheme={userTheme !== null}
+        onSelectTheme={handleSelectTheme}
+        onResetThemeToDefault={handleResetThemeToDefault}
         pages={pages}
       />
     </div>

@@ -1,7 +1,6 @@
 import { extractLinkedPageIds, extractPlainText, sanitizeWikiHtml } from './wikiUtils';
 import type {
   ActiveAiConfigInfo,
-  DirectoryBrowseResult,
   PageKind,
   PageRevision,
   ServerConfigInfo,
@@ -47,17 +46,6 @@ export async function fetchServerConfig(): Promise<ServerConfigInfo> {
   return apiRequest<ServerConfigInfo>('/api/config', { method: 'GET' });
 }
 
-export async function reloadServerEnv(): Promise<{
-  ok: boolean;
-  envFilePath: string;
-  envFileExists: boolean;
-  passwordProtected: boolean;
-  dataDirLocked: boolean;
-  ai: ActiveAiConfigInfo;
-}> {
-  return apiRequest('/api/config/reload-env', { method: 'POST' });
-}
-
 export async function loginWithPassword(password: string): Promise<string> {
   const res = await apiRequest<{ ok: boolean; token: string }>('/api/auth/login', {
     method: 'POST',
@@ -67,15 +55,21 @@ export async function loginWithPassword(password: string): Promise<string> {
   return res.token || '';
 }
 
-export async function loadLocalWorkspace(): Promise<{
+export interface LoadedWorkspacePayload {
+  hasActiveProject: boolean;
+  projectKey?: string;
+  desktopManaged?: boolean;
+  defaultTheme?: import('../types/wiki').ThemeId;
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;
-  profile: WorkspaceProfile;
+  profile: WorkspaceProfile | null;
   pages: WikiPage[];
   ai: ActiveAiConfigInfo;
-}> {
-  return apiRequest('/api/workspace', { method: 'GET' });
+}
+
+export async function loadLocalWorkspace(): Promise<LoadedWorkspacePayload> {
+  return apiRequest<LoadedWorkspacePayload>('/api/workspace', { method: 'GET' });
 }
 
 export async function updateLocalWorkspaceName(workspaceName: string): Promise<WorkspaceProfile> {
@@ -84,26 +78,6 @@ export async function updateLocalWorkspaceName(workspaceName: string): Promise<W
     body: JSON.stringify({ workspaceName }),
   });
   return res.profile;
-}
-
-export async function browseHostDirectories(dir?: string): Promise<DirectoryBrowseResult> {
-  const query = dir ? `?dir=${encodeURIComponent(dir)}` : '';
-  return apiRequest<DirectoryBrowseResult>(`/api/fs/browse${query}`, { method: 'GET' });
-}
-
-export async function switchProjectFolder(params: {
-  targetDir: string;
-  copyExistingData: boolean;
-}): Promise<{
-  dataDir: string;
-  profile: WorkspaceProfile;
-  pages: WikiPage[];
-  copiedCount: number;
-}> {
-  return apiRequest('/api/workspace/folder', {
-    method: 'POST',
-    body: JSON.stringify(params),
-  });
 }
 
 export async function createLocalPage(params: {

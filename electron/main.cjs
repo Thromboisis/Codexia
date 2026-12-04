@@ -24,9 +24,11 @@ let serverHandle = null;
 let isQuitting = false;
 let currentEnvPath = '';
 let desktopPrefs = {
+  prefsVersion: 2,
   minimizeToTray: true,
-  openBrowserOnStartup: true,
+  openBrowserOnStartup: false,
   startOnLogin: false,
+  allowExternalAccess: false,
 };
 function formatDisplayVersion(raw) {
   const cleaned = String(raw || '').trim().replace(/^v/i, '');
@@ -191,14 +193,20 @@ function getPrefsPath(userDataDir) {
 
 function loadDesktopPrefs(userDataDir) {
   const prefsFile = getPrefsPath(userDataDir);
+  let needsSave = false;
   try {
     if (fs.existsSync(prefsFile)) {
       const parsed = JSON.parse(fs.readFileSync(prefsFile, 'utf8'));
+      const isV2 = parsed.prefsVersion === 2;
       desktopPrefs = {
+        prefsVersion: 2,
         minimizeToTray: parsed.minimizeToTray !== false,
-        openBrowserOnStartup: parsed.openBrowserOnStartup !== false,
+        // Migrate older configs from old default (true) to new default (false)
+        openBrowserOnStartup: isV2 ? Boolean(parsed.openBrowserOnStartup) : false,
         startOnLogin: Boolean(parsed.startOnLogin),
+        allowExternalAccess: Boolean(parsed.allowExternalAccess),
       };
+      if (!isV2) needsSave = true;
     }
   } catch {
     // keep defaults
@@ -215,6 +223,15 @@ function loadDesktopPrefs(userDataDir) {
       // ignore in unsigned dev builds
     }
   }
+
+  if (needsSave) {
+    try {
+      fs.mkdirSync(userDataDir, { recursive: true });
+      fs.writeFileSync(prefsFile, JSON.stringify(desktopPrefs, null, 2), 'utf8');
+    } catch {
+      // non-fatal
+    }
+  }
   return desktopPrefs;
 }
 
@@ -222,6 +239,7 @@ function saveDesktopPrefs(userDataDir, partial) {
   desktopPrefs = {
     ...desktopPrefs,
     ...partial,
+    prefsVersion: 2,
   };
   try {
     fs.mkdirSync(userDataDir, { recursive: true });
@@ -327,9 +345,11 @@ async function startEmbeddedServer(userDataDir, envPath) {
 
   const serverModule = await import(pathToFileURL(serverEntry).href);
   const preferredPort = Number(process.env.PORT) || 3000;
+  const allowExternal = Boolean(desktopPrefs.allowExternalAccess);
   return serverModule.startCodexiaServer({
     port: preferredPort,
-    host: '0.0.0.0',
+    host: allowExternal ? '0.0.0.0' : '127.0.0.1',
+    allowExternalAccess: allowExternal,
     distDir,
     allowPortFallback: true,
   });
@@ -377,9 +397,14 @@ function quitServerAndApp() {
 }
 
 function buildTrayMenu() {
+  const status = serverHandle ? serverHandle.getStatus() : null;
+  const projectSuffix = status?.hasActiveProject
+    ? status.projectName || 'Active Project'
+    : 'No Project Open';
+
   const items = [
     {
-      label: `Codexia Server v${getAppDisplayVersion()} (Port ${serverHandle?.port || 3000})`,
+      label: `Codexia Server v${getAppDisplayVersion()} · ${projectSuffix}`,
       enabled: false,
     },
   ];
@@ -406,10 +431,11 @@ function buildTrayMenu() {
     { type: 'separator' },
     {
       label: 'Open Project Folder',
+      enabled: Boolean(status?.hasActiveProject && status?.dataDir && fs.existsSync(status.dataDir)),
       click: () => {
-        const status = serverHandle?.getStatus();
-        if (status?.dataDir && fs.existsSync(status.dataDir)) {
-          void shell.openPath(status.dataDir);
+        const current = serverHandle?.getStatus();
+        if (current?.dataDir && fs.existsSync(current.dataDir)) {
+          void shell.openPath(current.dataDir);
         }
       },
     },
@@ -513,10 +539,10 @@ function createApplicationMenu(envPath) {
 
 function createAdminWindow() {
   adminWindow = new BrowserWindow({
-    width: 560,
-    height: 690,
+    width: 575,
+    height: 760,
     minWidth: 460,
-    minHeight: 540,
+    minHeight: 560,
     title: 'Codexia Server Control Panel',
     icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#0d1117',
@@ -565,13 +591,14 @@ function createAdminWindow() {
 function buildPanelPayload() {
   const status = serverHandle ? serverHandle.getStatus() : null;
   const port = serverHandle?.port || 3000;
+  const allowExternal = Boolean(status ? status.allowExternalAccess : desktopPrefs.allowExternalAccess);
   return {
     port,
     localUrl: `http://localhost:${port}`,
-    lanUrls: getLanUrls(port),
+    lanUrls: allowExternal ? getLanUrls(port) : [],
     platform: process.platform,
     supportsLoginItem: process.platform === 'win32' || process.platform === 'darwin',
-    prefs: desktopPrefs,
+    prefs: { ...desktopPrefs, allowExternalAccess: allowExternal },
     status,
     update: updateState,
   };
@@ -601,17 +628,79 @@ app.whenReady().then(async () => {
     return true;
   });
 
-  ipcMain.handle('codexia-admin:pick-project-folder', async () => {
+  ipcMain.handle('codexia-admin:create-new-project', async (_event, workspaceName) => {
     const result = await dialog.showOpenDialog(adminWindow || undefined, {
-      title: 'Select Codexia Wiki Project Folder',
+      title: 'Choose Folder for Your New Codexia Project',
+      defaultPath: app.getPath('documents'),
+      buttonLabel: 'Create Here',
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || !result.filePaths.length) {
       return { canceled: true, payload: buildPanelPayload() };
     }
     const targetDir = result.filePaths[0];
-    serverHandle?.setProjectFolder(targetDir, true);
-    return { canceled: false, payload: buildPanelPayload() };
+    try {
+      serverHandle?.createNewProject(
+        targetDir,
+        typeof workspaceName === 'string' ? workspaceName.trim() : ''
+      );
+      refreshTrayMenu();
+      return { canceled: false, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Unable to create new project.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
+  ipcMain.handle('codexia-admin:open-existing-project', async () => {
+    const result = await dialog.showOpenDialog(adminWindow || undefined, {
+      title: 'Open Existing Codexia Project Folder',
+      defaultPath: app.getPath('documents'),
+      buttonLabel: 'Open Project',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths.length) {
+      return { canceled: true, payload: buildPanelPayload() };
+    }
+    const targetDir = result.filePaths[0];
+    try {
+      serverHandle?.openExistingProject(targetDir);
+      refreshTrayMenu();
+      return { canceled: false, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Unable to open project folder.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
+  ipcMain.handle('codexia-admin:deploy-example-project', async () => {
+    const result = await dialog.showOpenDialog(adminWindow || undefined, {
+      title: 'Choose Where to Deploy the Example Wiki Project',
+      defaultPath: app.getPath('documents'),
+      buttonLabel: 'Deploy Here',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths.length) {
+      return { canceled: true, payload: buildPanelPayload() };
+    }
+    const targetDir = result.filePaths[0];
+    try {
+      serverHandle?.deployExampleProject(targetDir);
+      refreshTrayMenu();
+      return { canceled: false, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        canceled: false,
+        error: err instanceof Error ? err.message : 'Unable to deploy example project.',
+        payload: buildPanelPayload(),
+      };
+    }
   });
 
   ipcMain.handle('codexia-admin:open-project-folder', async () => {
@@ -631,6 +720,13 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:set-default-theme', async (_event, themeId) => {
+    if (typeof themeId === 'string' && themeId.trim()) {
+      serverHandle?.setDefaultTheme(themeId.trim());
+    }
+    return buildPanelPayload();
+  });
+
   ipcMain.handle('codexia-admin:update-prefs', async (_event, partial) => {
     if (partial && typeof partial === 'object') {
       const safe = {};
@@ -639,7 +735,12 @@ app.whenReady().then(async () => {
         safe.openBrowserOnStartup = partial.openBrowserOnStartup;
       }
       if (typeof partial.startOnLogin === 'boolean') safe.startOnLogin = partial.startOnLogin;
+      if (typeof partial.allowExternalAccess === 'boolean') {
+        await serverHandle?.setAllowExternalAccess(partial.allowExternalAccess);
+        safe.allowExternalAccess = partial.allowExternalAccess;
+      }
       saveDesktopPrefs(userDataDir, safe);
+      refreshTrayMenu();
     }
     return buildPanelPayload();
   });
