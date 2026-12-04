@@ -7,22 +7,15 @@ import {
   FolderPlus,
   GripVertical,
   Lock,
-  Moon,
-  Palette,
   Plus,
   Search,
   Settings,
-  Sun,
   Trash2,
   X,
 } from 'lucide-react';
 import { buildPageTree, isDescendant } from '../lib/wikiUtils';
-import { getThemeLabel } from '../lib/themeUtils';
 import {
-  isDarkTheme,
-  type CustomThemeDefinition,
   type PageKind,
-  type ThemeId,
   type WikiPage,
   type WikiTreeNode,
 } from '../types/wiki';
@@ -32,15 +25,12 @@ interface SidebarProps {
   passwordProtected: boolean;
   pages: WikiPage[];
   activePageId: string | null;
-  theme: ThemeId;
-  customThemes: CustomThemeDefinition[];
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectPage: (pageId: string) => void;
   onCreatePage: (parentId: string, kind: PageKind) => void;
   onDeletePage: (pageId: string) => void;
   onMovePage: (draggedId: string, targetId: string, position: 'before' | 'inside' | 'after') => void;
-  onToggleTheme: () => void;
   onOpenSettings: () => void;
   onLockWorkspace: () => void;
 }
@@ -50,15 +40,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   passwordProtected,
   pages,
   activePageId,
-  theme,
-  customThemes,
   mobileOpen,
   onCloseMobile,
   onSelectPage,
   onCreatePage,
   onDeletePage,
   onMovePage,
-  onToggleTheme,
   onOpenSettings,
   onLockWorkspace,
 }) => {
@@ -264,9 +251,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const darkActive = isDarkTheme(theme, customThemes);
-  const activeThemeLabel = getThemeLabel(theme, customThemes);
-
   const sidebarContent = (
     <div className="flex flex-col h-full cx-sidebar border-r cx-border">
       {/* Workspace Header */}
@@ -393,53 +377,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center justify-between pt-1 gap-1">
+        <div className="flex items-center justify-end pt-1 gap-0.5">
+          {passwordProtected && (
+            <button
+              type="button"
+              onClick={onLockWorkspace}
+              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+              title="Lock workspace"
+              aria-label="Lock workspace"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSettings}
-            className="min-w-0 flex-1 text-left px-1.5 py-1 rounded-md hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-            title="Change theme or export workspace"
+            className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
+            title="Theme Settings"
+            aria-label="Open theme settings"
           >
-            <div className="flex items-center gap-1.5 text-xs font-medium truncate">
-              <Palette className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
-              <span className="truncate">{activeThemeLabel}</span>
-            </div>
-            <div className="text-[11px] opacity-65 truncate mt-0.5">
-              Theme &amp; export settings
-            </div>
+            <Settings className="w-4 h-4" />
           </button>
-
-          <div className="flex items-center gap-0.5 shrink-0">
-            {passwordProtected && (
-              <button
-                type="button"
-                onClick={onLockWorkspace}
-                className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-                title="Lock workspace"
-                aria-label="Lock workspace"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title={darkActive ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-              aria-label="Toggle light or dark theme"
-            >
-              {darkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title="Workspace & Theme Settings"
-              aria-label="Open workspace settings"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </div>
         </div>
       </div>
     </div>

@@ -1,24 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, MonitorCog, Moon, RefreshCw, Sun } from 'lucide-react';
-import { isDarkTheme, type CustomThemeDefinition, type ThemeId } from '../types/wiki';
+import { BookOpen, MonitorCog, RefreshCw } from 'lucide-react';
 
 interface ProjectLauncherProps {
-  theme: ThemeId;
-  customThemes?: CustomThemeDefinition[];
-  onToggleTheme: () => void;
   onRefreshStatus: () => Promise<void>;
 }
 
 export const ProjectLauncher: React.FC<ProjectLauncherProps> = ({
-  theme,
-  customThemes = [],
-  onToggleTheme,
   onRefreshStatus,
 }) => {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const darkActive = isDarkTheme(theme, customThemes);
 
   const checkStatus = useCallback(
     async (silent = false) => {
@@ -56,16 +47,8 @@ export const ProjectLauncher: React.FC<ProjectLauncherProps> = ({
           <div className="w-7 h-7 rounded-lg cx-accent-btn flex items-center justify-center shadow-xs">
             <BookOpen className="w-4 h-4" />
           </div>
-          <span className="font-display font-semibold tracking-tight text-base">Codexia</span>
+          <span className="font-display font-semibold tracking-tight text-base cx-heading">Codexia</span>
         </div>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="p-2 rounded-lg opacity-80 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
-          aria-label="Toggle color theme"
-        >
-          {darkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-        </button>
       </header>
 
       <main className="flex-1 flex items-center justify-center p-6">

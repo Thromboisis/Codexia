@@ -1,26 +1,18 @@
 import React, { useState } from 'react';
-import { BookOpen, Lock, Moon, Sun } from 'lucide-react';
-import { isDarkTheme, type CustomThemeDefinition, type ThemeId } from '../types/wiki';
+import { BookOpen, Lock } from 'lucide-react';
 
 interface LoginScreenProps {
-  theme: ThemeId;
-  customThemes?: CustomThemeDefinition[];
-  onToggleTheme: () => void;
   onUnlock: (password: string) => Promise<void>;
   unlocking: boolean;
   authError: string | null;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
-  theme,
-  customThemes = [],
-  onToggleTheme,
   onUnlock,
   unlocking,
   authError,
 }) => {
   const [password, setPassword] = useState('');
-  const darkActive = isDarkTheme(theme, customThemes);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,18 +25,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <header className="w-full max-w-5xl mx-auto px-6 py-5 flex items-center justify-between gap-8 border-b cx-border">
         <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
           <BookOpen className="w-5 h-5 text-[var(--cx-accent)]" />
-          <span className="font-display text-xl font-semibold tracking-tight">Codexia</span>
+          <span className="font-display text-xl font-semibold tracking-tight cx-heading">Codexia</span>
         </div>
-
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border cx-border hover:bg-black/5 dark:hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-          aria-label="Toggle color theme"
-        >
-          {darkActive ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          <span>{darkActive ? 'Light Theme' : 'Dark Theme'}</span>
-        </button>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-16">

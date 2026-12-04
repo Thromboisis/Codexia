@@ -1,10 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
   Clock,
-  Download,
-  FileJson,
-  FileText,
   History,
   Palette,
   Pencil,
@@ -16,8 +13,6 @@ import {
 } from 'lucide-react';
 import {
   formatRelativeTime,
-  getPagePathString,
-  htmlToMarkdown,
   sanitizeWikiHtml,
 } from '../lib/wikiUtils';
 import { getThemeLabel } from '../lib/themeUtils';
@@ -288,8 +283,6 @@ const CUSTOM_THEME_STARTERS: Array<{ label: string; colors: CustomThemeColors }>
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
-  workspaceName: string;
-  onRenameWorkspace: (name: string) => void;
   theme: ThemeId;
   serverDefaultTheme: ThemeId;
   hasCustomTheme: boolean;
@@ -303,7 +296,6 @@ interface SettingsModalProps {
     colors: CustomThemeColors;
   }) => void;
   onDeleteLocalCustomTheme: (themeId: string) => void;
-  pages: WikiPage[];
 }
 
 const ThemeMiniSwatch: React.FC<{ colors: CustomThemeColors }> = ({ colors }) => (
@@ -336,8 +328,6 @@ const ThemeMiniSwatch: React.FC<{ colors: CustomThemeColors }> = ({ colors }) =>
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
-  workspaceName,
-  onRenameWorkspace,
   theme,
   serverDefaultTheme,
   hasCustomTheme,
@@ -347,11 +337,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetThemeToDefault,
   onSaveLocalCustomTheme,
   onDeleteLocalCustomTheme,
-  pages,
 }) => {
-  const [nameInput, setNameInput] = useState(workspaceName);
-  const [savedNotice, setSavedNotice] = useState(false);
-
   // Personal Custom Theme builder state
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingLocalId, setEditingLocalId] = useState<string | undefined>(undefined);
@@ -360,10 +346,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     CUSTOM_THEME_STARTERS[0].colors
   );
   const [builderError, setBuilderError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setNameInput(workspaceName);
-  }, [workspaceName]);
 
   if (!open) return null;
 
@@ -403,44 +385,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setBuilderError(null);
   };
 
-  const triggerDownload = (filename: string, content: string, mimeType: string) => {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const exportAsJson = () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      workspaceName,
-      pageCount: pages.length,
-      pages,
-    };
-    const slug = workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'codexia-wiki';
-    triggerDownload(
-      `${slug}-backup.json`,
-      JSON.stringify(payload, null, 2),
-      'application/json'
-    );
-  };
-
-  const exportAsMarkdown = () => {
-    const sections = pages.map((p) => {
-      const pathStr = getPagePathString(p.id, pages);
-      const mdBody = htmlToMarkdown(p.contentHtml);
-      return `# ${p.icon ? `${p.icon} ` : ''}${p.title}\n\n*Path: ${pathStr}*\n\n${mdBody}`;
-    });
-    const fullDoc = `# ${workspaceName}\n\nExported on ${new Date().toLocaleString()} · ${pages.length} pages\n\n---\n\n${sections.join('\n\n---\n\n')}\n`;
-    const slug = workspaceName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'codexia-wiki';
-    triggerDownload(`${slug}-wiki.md`, fullDoc, 'text/markdown;charset=utf-8');
-  };
-
   const previewAccentText = isHexColorDark(builderColors.accent) ? '#ffffff' : '#0f172a';
 
   return (
@@ -448,7 +392,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       <div className="w-full max-w-2xl max-h-[88vh] rounded-2xl border cx-canvas cx-border shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b cx-border flex items-center justify-between shrink-0">
           <h2 className="text-sm font-semibold cx-heading">
-            Workspace &amp; Theme Settings
+            Theme Settings
           </h2>
           <button
             type="button"
@@ -802,66 +746,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </form>
               )}
-            </div>
-          </section>
-
-          {/* 2. Workspace Title */}
-          <section className="pt-4 border-t cx-border space-y-2">
-            <label className="block text-xs font-semibold cx-heading">
-              Workspace Title
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                className="flex-1 px-3 py-2 text-sm rounded-lg border cx-border cx-surface text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (nameInput.trim()) {
-                    onRenameWorkspace(nameInput.trim());
-                    setSavedNotice(true);
-                    setTimeout(() => setSavedNotice(false), 1800);
-                  }
-                }}
-                className="px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg min-h-[40px]"
-              >
-                {savedNotice ? 'Saved' : 'Save'}
-              </button>
-            </div>
-          </section>
-
-          {/* 3. Export Workspace Backup */}
-          <section className="pt-4 border-t cx-border space-y-3">
-            <div>
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                <Download className="w-3.5 h-3.5 text-[var(--cx-accent)]" />
-                <span>Export Workspace Snapshot</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Download a portable archive of all {pages.length} collections and pages.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={exportAsMarkdown}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl border cx-border cx-surface hover:border-[var(--cx-accent)] text-slate-800 dark:text-slate-100 transition-colors min-h-[44px]"
-              >
-                <FileText className="w-4 h-4 text-[var(--cx-accent)]" />
-                <span>Export to Markdown (.md)</span>
-              </button>
-              <button
-                type="button"
-                onClick={exportAsJson}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-xl border cx-border cx-surface hover:border-[var(--cx-accent)] text-slate-800 dark:text-slate-100 transition-colors min-h-[44px]"
-              >
-                <FileJson className="w-4 h-4 text-[var(--cx-accent)]" />
-                <span>Export to JSON (.json)</span>
-              </button>
             </div>
           </section>
         </div>

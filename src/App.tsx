@@ -20,7 +20,6 @@ import {
   reorderLocalPages,
   saveLocalRevision,
   updateLocalPageContent,
-  updateLocalWorkspaceName,
   type LoadedWorkspacePayload,
 } from './lib/storageService';
 import {
@@ -47,7 +46,6 @@ import {
 } from './lib/themeUtils';
 import {
   isBuiltInThemeId,
-  isDarkTheme,
   type ActiveAiConfigInfo,
   type AiLookupMode,
   type CustomThemeColors,
@@ -230,11 +228,6 @@ export default function App() {
     },
     [userTheme, handleResetThemeToDefault]
   );
-
-  const toggleTheme = useCallback(() => {
-    const nextTheme: ThemeId = isDarkTheme(theme, allCustomThemes) ? 'light' : 'dark';
-    handleSelectTheme(nextTheme);
-  }, [theme, allCustomThemes, handleSelectTheme]);
 
   const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
     setLookupMode(mode);
@@ -728,14 +721,6 @@ export default function App() {
     [activePage, handleSaveSnapshot]
   );
 
-  const handleRenameWorkspace = useCallback((newName: string) => {
-    void updateLocalWorkspaceName(newName)
-      .then((updated) => setProfile(updated))
-      .catch((err) =>
-        setSaveError(err instanceof Error ? err.message : 'Failed to rename workspace.')
-      );
-  }, []);
-
   if (bootState === 'loading') {
     return (
       <div className="min-h-screen flex items-center justify-center cx-canvas text-sm opacity-75">
@@ -747,9 +732,6 @@ export default function App() {
   if (bootState === 'locked') {
     return (
       <LoginScreen
-        theme={theme}
-        customThemes={allCustomThemes}
-        onToggleTheme={toggleTheme}
         onUnlock={handleUnlock}
         unlocking={unlocking}
         authError={authError}
@@ -760,9 +742,6 @@ export default function App() {
   if (!hasActiveProject) {
     return (
       <ProjectLauncher
-        theme={theme}
-        customThemes={allCustomThemes}
-        onToggleTheme={toggleTheme}
         onRefreshStatus={hydrateWorkspace}
       />
     );
@@ -780,8 +759,6 @@ export default function App() {
           passwordProtected={passwordProtected}
           pages={pages}
           activePageId={activePageId}
-          theme={theme}
-          customThemes={allCustomThemes}
           mobileOpen={sidebarMobileOpen}
           onCloseMobile={() => setSidebarMobileOpen(false)}
           onSelectPage={navigateToPage}
@@ -790,7 +767,6 @@ export default function App() {
           }}
           onDeletePage={handleDeletePage}
           onMovePage={handleMovePage}
-          onToggleTheme={toggleTheme}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onLockWorkspace={handleLockWorkspace}
         />
@@ -1059,8 +1035,6 @@ export default function App() {
       <SettingsModal
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
-        workspaceName={profile?.workspaceName || 'Codexia'}
-        onRenameWorkspace={handleRenameWorkspace}
         theme={theme}
         serverDefaultTheme={serverDefaultTheme}
         hasCustomTheme={effectiveUserTheme !== null}
@@ -1070,7 +1044,6 @@ export default function App() {
         onResetThemeToDefault={handleResetThemeToDefault}
         onSaveLocalCustomTheme={handleSaveLocalCustomTheme}
         onDeleteLocalCustomTheme={handleDeleteLocalCustomTheme}
-        pages={pages}
       />
     </div>
   );
