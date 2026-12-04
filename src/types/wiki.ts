@@ -166,6 +166,8 @@ export interface PageStyleSet {
   name: string;
   builtIn?: boolean;
   pageBg: string;
+  lineHeight?: string;
+  paragraphSpacing?: string;
   normal: TextStyleRule;
   h1: TextStyleRule;
   h2: TextStyleRule;
@@ -360,6 +362,31 @@ export interface InlineDiffPreview {
   from: number;
   to: number;
   matchedSources?: ContextualSourceMatch[];
+}
+
+export interface AiChatSession {
+  id: string;
+  title: string;
+  pageId?: string;
+  pageTitle?: string;
+  model?: string;
+  providerLabel?: string;
+  messages: ChatMessage[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiInlineHistoryEntry {
+  id: string;
+  pageId?: string;
+  pageTitle: string;
+  mode: 'selection' | 'cursor';
+  instruction: string;
+  selectedText: string;
+  rewrittenMarkdown: string;
+  model: string;
+  providerLabel: string;
+  createdAt: number;
 }
 
 export interface DirectoryBrowseResult {

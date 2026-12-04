@@ -1320,6 +1320,9 @@ export default function App() {
                       ? selectedAiModel
                       : aiInfo?.model) || undefined
                   }
+                  aiInfo={aiInfo}
+                  selectedAiModel={selectedAiModel}
+                  onChangeAiModel={handleChangeAiModel}
                   onContentChange={handleContentChange}
                   onNavigatePage={navigateToPage}
                   onQuickCreateLinkedPage={async (title) => {

@@ -42,6 +42,27 @@ export const STYLE_WEIGHT_OPTIONS: Array<{ label: string; value: string }> = [
   { label: 'Bold', value: '700' },
 ];
 
+export const DEFAULT_LINE_HEIGHT = '1.72';
+export const DEFAULT_PARAGRAPH_SPACING = '14px';
+
+export const STYLE_LINE_HEIGHT_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: 'Single (1.15)', value: '1.15' },
+  { label: 'Compact (1.35)', value: '1.35' },
+  { label: 'Comfortable (1.5)', value: '1.5' },
+  { label: 'Relaxed (1.72)', value: '1.72' },
+  { label: 'Double (2.0)', value: '2.0' },
+  { label: 'Airy (2.25)', value: '2.25' },
+];
+
+export const STYLE_PARAGRAPH_SPACING_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: 'None (0px)', value: '0px' },
+  { label: 'Compact (6px)', value: '6px' },
+  { label: 'Tight (10px)', value: '10px' },
+  { label: 'Standard (14px)', value: '14px' },
+  { label: 'Relaxed (20px)', value: '20px' },
+  { label: 'Wide (28px)', value: '28px' },
+];
+
 export const STYLE_SLOT_META: Array<{ key: StyleSlotKey; label: string; sample: string }> = [
   { key: 'normal', label: 'Normal Text', sample: 'Body paragraphs and lore descriptions' },
   { key: 'h1', label: 'Heading 1', sample: 'Major Chapter or Realm Heading' },
@@ -233,7 +254,34 @@ export const BUILT_IN_STYLE_SETS: PageStyleSet[] = [
 export const DEFAULT_STYLE_SET_ID = 'dark-chronicle';
 const STYLE_ID_PATTERN = /^[a-zA-Z0-9_-]{2,80}$/;
 const FONT_SIZE_PATTERN = /^\d{1,3}(?:\.\d+)?(px|rem|em)$/;
+const LINE_HEIGHT_PATTERN = /^(?:1(?:\.\d{1,2})?|2(?:\.\d{1,2})?|3(?:\.0{1,2})?)$/;
+const PARAGRAPH_SPACING_PATTERN = /^(\d{1,2}(?:\.\d{1,2})?)(px|rem)$/;
 const VALID_WEIGHTS = new Set(['400', '500', '600', '700']);
+
+export function sanitizeLineHeight(raw: unknown, fallback = DEFAULT_LINE_HEIGHT): string {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return fallback;
+  const cleaned = String(raw).trim();
+  if (!LINE_HEIGHT_PATTERN.test(cleaned)) return fallback;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 1 || num > 3) return fallback;
+  return cleaned;
+}
+
+export function sanitizeParagraphSpacing(
+  raw: unknown,
+  fallback = DEFAULT_PARAGRAPH_SPACING
+): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim().toLowerCase();
+  const match = cleaned.match(PARAGRAPH_SPACING_PATTERN);
+  if (!match) return fallback;
+  const num = Number(match[1]);
+  const unit = match[2];
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  if (unit === 'px' && num > 64) return fallback;
+  if (unit === 'rem' && num > 4) return fallback;
+  return `${match[1]}${unit}`;
+}
 
 function sanitizeFontFamily(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
@@ -277,6 +325,8 @@ export function sanitizePageStyleSet(raw: unknown): PageStyleSet | null {
     id,
     name,
     pageBg: normalizeHex(obj.pageBg, base.pageBg),
+    lineHeight: sanitizeLineHeight(obj.lineHeight, DEFAULT_LINE_HEIGHT),
+    paragraphSpacing: sanitizeParagraphSpacing(obj.paragraphSpacing, DEFAULT_PARAGRAPH_SPACING),
     normal: sanitizeTextStyleRule(obj.normal, base.normal),
     h1: sanitizeTextStyleRule(obj.h1, base.h1),
     h2: sanitizeTextStyleRule(obj.h2, base.h2),
@@ -345,6 +395,11 @@ export function buildPageStyleCssVars(styleSet: PageStyleSet): CSSProperties {
     '--page-code-bg': codeBg,
     '--page-link': link,
     '--page-table-stripe': tableStripe,
+    '--page-line-height': sanitizeLineHeight(styleSet.lineHeight, DEFAULT_LINE_HEIGHT),
+    '--page-paragraph-spacing': sanitizeParagraphSpacing(
+      styleSet.paragraphSpacing,
+      DEFAULT_PARAGRAPH_SPACING
+    ),
 
     '--page-normal-font': styleSet.normal.fontFamily,
     '--page-normal-size': styleSet.normal.fontSize,

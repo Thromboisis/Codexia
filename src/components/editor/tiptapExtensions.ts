@@ -27,6 +27,12 @@ declare module '@tiptap/core' {
       indent: () => ReturnType;
       outdent: () => ReturnType;
     };
+    spacing: {
+      setLineHeight: (lineHeight: string) => ReturnType;
+      unsetLineHeight: () => ReturnType;
+      setParagraphSpacing: (paragraphSpacing: string) => ReturnType;
+      unsetParagraphSpacing: () => ReturnType;
+    };
   }
 }
 
@@ -320,6 +326,127 @@ export const IndentExtension = Extension.create({
         if (currentIndent <= 0) return false;
         return this.editor.commands.outdent();
       },
+    };
+  },
+});
+
+const SPACING_TYPES = ['paragraph', 'heading'];
+const SAFE_LINE_HEIGHT_RE = /^(?:1(?:\.\d{1,2})?|2(?:\.\d{1,2})?|3(?:\.0{1,2})?)$/;
+const SAFE_PARA_SPACING_RE = /^(\d{1,2}(?:\.\d{1,2})?)(px|rem)$/;
+
+function validateLineHeight(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim();
+  if (!SAFE_LINE_HEIGHT_RE.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 1 || num > 3) return null;
+  return cleaned;
+}
+
+function validateParagraphSpacing(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const cleaned = String(raw).trim().toLowerCase();
+  const match = cleaned.match(SAFE_PARA_SPACING_RE);
+  if (!match) return null;
+  const num = Number(match[1]);
+  const unit = match[2];
+  if (!Number.isFinite(num) || num < 0) return null;
+  if (unit === 'px' && num > 64) return null;
+  if (unit === 'rem' && num > 4) return null;
+  return `${match[1]}${unit}`;
+}
+
+/**
+ * Per-block Line Spacing & Paragraph Spacing extension for paragraphs and headings.
+ * Null values inherit cleanly from the active Page Style Set defaults.
+ */
+export const SpacingExtension = Extension.create({
+  name: 'spacing',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: SPACING_TYPES,
+        attributes: {
+          lineHeight: {
+            default: null,
+            parseHTML: (element) => {
+              const attr = element.getAttribute('data-line-height');
+              if (attr) return validateLineHeight(attr);
+              return validateLineHeight(element.style?.lineHeight || null);
+            },
+            renderHTML: (attributes) => {
+              const val = validateLineHeight(attributes.lineHeight);
+              if (!val) return {};
+              return {
+                'data-line-height': val,
+                style: `line-height: ${val};`,
+              };
+            },
+          },
+          paragraphSpacing: {
+            default: null,
+            parseHTML: (element) => {
+              const attr = element.getAttribute('data-para-spacing');
+              if (attr) return validateParagraphSpacing(attr);
+              return null;
+            },
+            renderHTML: (attributes) => {
+              const val = validateParagraphSpacing(attributes.paragraphSpacing);
+              if (!val) return {};
+              return {
+                'data-para-spacing': val,
+                style: `margin-bottom: ${val};`,
+              };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    const updateSpacingAttr =
+      (attrName: 'lineHeight' | 'paragraphSpacing', nextValue: string | null) =>
+      ({
+        state,
+        tr,
+        dispatch,
+      }: {
+        state: Editor['state'];
+        tr: Editor['state']['tr'];
+        dispatch?: (tr: Editor['state']['tr']) => void;
+      }) => {
+        const { from, to } = state.selection;
+        let changed = false;
+
+        state.doc.nodesBetween(from, to, (node, pos) => {
+          if (SPACING_TYPES.includes(node.type.name)) {
+            if (node.attrs[attrName] !== nextValue) {
+              tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                [attrName]: nextValue,
+              });
+              changed = true;
+            }
+            return false;
+          }
+          return true;
+        });
+
+        if (changed && dispatch) {
+          dispatch(tr);
+        }
+        return changed;
+      };
+
+    return {
+      setLineHeight: (lineHeight: string) =>
+        updateSpacingAttr('lineHeight', validateLineHeight(lineHeight)),
+      unsetLineHeight: () => updateSpacingAttr('lineHeight', null),
+      setParagraphSpacing: (paragraphSpacing: string) =>
+        updateSpacingAttr('paragraphSpacing', validateParagraphSpacing(paragraphSpacing)),
+      unsetParagraphSpacing: () => updateSpacingAttr('paragraphSpacing', null),
     };
   },
 });

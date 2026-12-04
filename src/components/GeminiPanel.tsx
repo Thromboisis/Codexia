@@ -1,32 +1,46 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   BookMarked,
   BookOpenCheck,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
   Cpu,
   FileCheck2,
   FilePlus2,
   Loader2,
+  MessageSquare,
+  Plus,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  deleteAiChatSessionRemote,
+  deleteAiInlineHistoryEntryRemote,
+  fetchAiHistory,
   fetchLoreIndexStatus,
   refreshAiLoreIndex,
+  saveAiChatSessionRemote,
   sendAiChat,
 } from '../lib/geminiClient';
 import {
   detectRequestedHeaderColor,
   extractSuggestedTitleFromMarkdown,
+  formatRelativeTime,
   getPagePathString,
   markdownToRichHtml,
 } from '../lib/wikiUtils';
 import type {
   ActiveAiConfigInfo,
+  AiChatSession,
+  AiInlineHistoryEntry,
   AiLookupMode,
   ChatMessage,
   LoreIndexStatus,
@@ -94,6 +108,9 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const activeModelOption = availableModels.find((m) => m.id === effectiveModel);
   const serverDefaultOption = availableModels.find((m) => m.id === serverDefaultModel);
   const defaultModelDisplay = serverDefaultOption?.label || serverDefaultModel || 'Default';
+  const [activeTab, setActiveTab] = useState<'chat' | 'history'>('chat');
+  const [historySubTab, setHistorySubTab] = useState<'chats' | 'inline'>('chats');
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -102,6 +119,17 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [insertedId, setInsertedId] = useState<string | null>(null);
   const [confirmReplaceMsgId, setConfirmReplaceMsgId] = useState<string | null>(null);
   const [replacedId, setReplacedId] = useState<string | null>(null);
+
+  // Persistent AI History state
+  const [chatSessions, setChatSessions] = useState<AiChatSession[]>([]);
+  const [inlineEntries, setInlineEntries] = useState<AiInlineHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [filterCurrentPageOnly, setFilterCurrentPageOnly] = useState(false);
+  const [expandedInlineId, setExpandedInlineId] = useState<string | null>(null);
+  const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+  const [insertedHistoryId, setInsertedHistoryId] = useState<string | null>(null);
 
   // Checked page IDs per pending lookup message ID
   const [selectedLookupIds, setSelectedLookupIds] = useState<Record<string, string[]>>({});
@@ -119,9 +147,61 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
 
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const data = await fetchAiHistory();
+      setChatSessions(data.chatSessions);
+      setInlineEntries(data.inlineEntries);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Unable to load AI history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const persistConversation = useCallback(
+    async (
+      nextMessages: ChatMessage[],
+      meta?: { model?: string; providerLabel?: string }
+    ) => {
+      const storable = nextMessages.filter((m) => !m.pendingLookup && m.content.trim().length > 0);
+      if (storable.length === 0) return;
+      try {
+        const saved = await saveAiChatSessionRemote({
+          id: activeSessionId,
+          pageId: currentPage?.id || null,
+          pageTitle: currentPage?.title || undefined,
+          model: meta?.model || effectiveModel || undefined,
+          providerLabel: meta?.providerLabel || aiInfo?.providerLabel || undefined,
+          messages: storable,
+        });
+        setActiveSessionId(saved.id);
+        setChatSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+      } catch {
+        // Non-fatal: chat stays interactive in memory even if disk write fails
+      }
+    },
+    [activeSessionId, aiInfo?.providerLabel, currentPage?.id, currentPage?.title, effectiveModel]
+  );
+
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+    if (activeTab === 'chat') {
+      scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, loading, activeTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    void loadHistory();
+  }, [open, loadHistory]);
+
+  useEffect(() => {
+    if (open && activeTab === 'history') {
+      void loadHistory();
+    }
+  }, [open, activeTab, loadHistory]);
 
   useEffect(() => {
     if (!open || !useFullWikiContext) return;
@@ -137,6 +217,101 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       active = false;
     };
   }, [open, useFullWikiContext, allPages.length]);
+
+  const startNewChat = () => {
+    setActiveSessionId(null);
+    setMessages([]);
+    setSelectedLookupIds({});
+    setError(null);
+    setCreatingForMsgId(null);
+    setConfirmReplaceMsgId(null);
+    setActiveTab('chat');
+  };
+
+  const handleResumeChatSession = (session: AiChatSession) => {
+    setActiveSessionId(session.id);
+    setMessages(session.messages);
+    setSelectedLookupIds({});
+    setError(null);
+    setCreatingForMsgId(null);
+    setConfirmReplaceMsgId(null);
+    setActiveTab('chat');
+  };
+
+  const handleDeleteChatSession = async (sessionId: string) => {
+    try {
+      await deleteAiChatSessionRemote(sessionId);
+      setChatSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Failed to delete chat thread.');
+    }
+  };
+
+  const handleDeleteInlineEntry = async (entryId: string) => {
+    try {
+      await deleteAiInlineHistoryEntryRemote(entryId);
+      setInlineEntries((prev) => prev.filter((e) => e.id !== entryId));
+      if (expandedInlineId === entryId) {
+        setExpandedInlineId(null);
+      }
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : 'Failed to delete inline entry.');
+    }
+  };
+
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedHistoryId(id);
+      setTimeout(() => setCopiedHistoryId((curr) => (curr === id ? null : curr)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleInsertInlineHistory = (entry: AiInlineHistoryEntry) => {
+    const color = detectRequestedHeaderColor(entry.instruction || entry.rewrittenMarkdown);
+    const html = markdownToRichHtml(entry.rewrittenMarkdown, allPages, color);
+    onInsertIntoCurrentPage(html);
+    setInsertedHistoryId(entry.id);
+    setTimeout(() => setInsertedHistoryId((curr) => (curr === entry.id ? null : curr)), 2000);
+  };
+
+  const filteredChatSessions = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return chatSessions.filter((s) => {
+      if (filterCurrentPageOnly && currentPage && s.pageId !== currentPage.id) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.pageTitle || '').toLowerCase().includes(q) ||
+        (s.model || '').toLowerCase().includes(q) ||
+        s.messages.some((m) => m.content.toLowerCase().includes(q))
+      );
+    });
+  }, [chatSessions, currentPage, filterCurrentPageOnly, historySearch]);
+
+  const filteredInlineEntries = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return inlineEntries.filter((e) => {
+      if (filterCurrentPageOnly && currentPage && e.pageId !== currentPage.id) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        e.instruction.toLowerCase().includes(q) ||
+        e.pageTitle.toLowerCase().includes(q) ||
+        e.model.toLowerCase().includes(q) ||
+        e.rewrittenMarkdown.toLowerCase().includes(q) ||
+        e.selectedText.toLowerCase().includes(q)
+      );
+    });
+  }, [inlineEntries, currentPage, filterCurrentPageOnly, historySearch]);
 
   const handleRefreshAiSummaries = async () => {
     if (indexingBusy) return;
@@ -226,7 +401,12 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           lookupReason: result.lookupReason,
           autoFetchedCount: result.autoFetchedCount,
         };
-        setMessages((prev) => [...prev, assistantMsg]);
+        const updatedMessages = [...nextHistory, assistantMsg];
+        setMessages(updatedMessages);
+        void persistConversation(updatedMessages, {
+          model: result.model,
+          providerLabel: result.providerLabel,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach AI provider right now.');
@@ -288,7 +468,12 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         lookupReason: skipLookup ? undefined : pendingMsg.pendingLookup.reason,
       };
 
-      setMessages((prev) => prev.map((m) => (m.id === pendingMsg.id ? finalMsg : m)));
+      const updatedMessages = [...historyWithoutPending, finalMsg];
+      setMessages(updatedMessages);
+      void persistConversation(updatedMessages, {
+        model: result.model,
+        providerLabel: result.providerLabel,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete lookup request.');
     } finally {
@@ -371,21 +556,15 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {messages.length > 0 && (
+            {messages.length > 0 && activeTab === 'chat' && (
               <button
                 type="button"
-                onClick={() => {
-                  setMessages([]);
-                  setSelectedLookupIds({});
-                  setError(null);
-                  setCreatingForMsgId(null);
-                  setConfirmReplaceMsgId(null);
-                }}
-                className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
-                title="Clear conversation"
-                aria-label="Clear chat conversation"
+                onClick={startNewChat}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[36px] whitespace-nowrap shrink-0"
+                title="Start a new chat thread (current thread stays saved in History)"
               >
-                <Trash2 className="w-4 h-4" />
+                <Plus className="w-3.5 h-3.5" />
+                <span>New</span>
               </button>
             )}
             <button
@@ -399,6 +578,351 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
           </div>
         </div>
 
+        {/* Mode Tabs: Chat vs History */}
+        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setActiveTab('chat')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'chat'
+                  ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Chat</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'history'
+                  ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span className="tabular-nums">
+                History ({chatSessions.length + inlineEntries.length})
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {activeTab === 'history' ? (
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            {/* History Sub-Tabs & Search */}
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/60 dark:bg-slate-800/70">
+                <button
+                  type="button"
+                  onClick={() => setHistorySubTab('chats')}
+                  className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    historySubTab === 'chats'
+                      ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Sidebar Chats ({chatSessions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistorySubTab('inline')}
+                  className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    historySubTab === 'inline'
+                      ? 'bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Inline Ask AI ({inlineEntries.length})
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder={
+                    historySubTab === 'chats'
+                      ? 'Filter saved chats…'
+                      : 'Filter inline prompts & outputs…'
+                  }
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161b22] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+                />
+              </div>
+
+              {currentPage && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={filterCurrentPageOnly}
+                      onChange={(e) => setFilterCurrentPageOnly(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-[#1a73e8] focus:ring-[#1a73e8]"
+                    />
+                    <span className="truncate max-w-[230px]">
+                      Only for “{currentPage.title}”
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadHistory()}
+                    disabled={historyLoading}
+                    className="inline-flex items-center gap-1 text-[#1a73e8] dark:text-blue-400 hover:underline disabled:opacity-50 shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${historyLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* History List */}
+            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+              {historyError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {historyError}
+                </div>
+              )}
+
+              {historyLoading && chatSessions.length === 0 && inlineEntries.length === 0 ? (
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 py-6 justify-center">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1a73e8]" />
+                  <span>Loading saved AI history…</span>
+                </div>
+              ) : historySubTab === 'chats' ? (
+                filteredChatSessions.length === 0 ? (
+                  <div className="text-center py-8 px-3 space-y-2.5">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {chatSessions.length === 0
+                        ? 'Saved sidebar conversations will appear here automatically after your first reply.'
+                        : 'No saved conversations match your current filter.'}
+                    </p>
+                    {chatSessions.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('chat')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Start a Conversation</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  filteredChatSessions.map((session) => {
+                    const isCurrent = session.id === activeSessionId;
+                    return (
+                      <div
+                        key={session.id}
+                        className={`rounded-xl border transition-colors bg-white dark:bg-[#0d1117] ${
+                          isCurrent
+                            ? 'border-[#1a73e8]/60'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="p-3 flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleResumeChatSession(session)}
+                            className="flex-1 min-w-0 text-left space-y-1"
+                          >
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                              {session.title}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              <span>
+                                {session.messages.length}{' '}
+                                {session.messages.length === 1 ? 'msg' : 'msgs'}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{formatRelativeTime(session.updatedAt)}</span>
+                              {session.model && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono truncate max-w-[130px]">
+                                    {session.model}
+                                  </span>
+                                </>
+                              )}
+                              {session.pageTitle && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate max-w-[150px]">
+                                    {session.pageTitle}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteChatSession(session.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                            title="Delete conversation"
+                            aria-label={`Delete conversation ${session.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : filteredInlineEntries.length === 0 ? (
+                <div className="text-center py-8 px-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {inlineEntries.length === 0
+                      ? 'Every inline Ask AI prompt and output is logged here automatically so you can inspect, copy, or re-insert it anytime.'
+                      : 'No inline prompts match your current filter.'}
+                  </p>
+                </div>
+              ) : (
+                filteredInlineEntries.map((entry) => {
+                  const expanded = expandedInlineId === entry.id;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117] overflow-hidden"
+                    >
+                      <div className="p-3 flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedInlineId(expanded ? null : entry.id)}
+                          className="flex-1 min-w-0 text-left space-y-1"
+                        >
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                            {entry.instruction}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <span>
+                              {entry.mode === 'cursor' ? 'Insert at cursor' : 'Rewrite'}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatRelativeTime(entry.createdAt)}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate max-w-[140px]">{entry.pageTitle}</span>
+                            {entry.model && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono truncate max-w-[120px]">
+                                  {entry.model}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedInlineId(expanded ? null : entry.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            aria-label={expanded ? 'Collapse output' : 'Expand output'}
+                          >
+                            {expanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteInlineEntry(entry.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                            title="Delete entry"
+                            aria-label="Delete inline history entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                          {entry.selectedText && (
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Original Selection
+                              </div>
+                              <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2 max-h-28 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                                {entry.selectedText}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              AI Output
+                            </div>
+                            <div className="text-xs text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-[#161b22] rounded-lg p-2.5 max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                              {entry.rewrittenMarkdown}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyText(entry.id, entry.rewrittenMarkdown)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              {copiedHistoryId === entry.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                            {currentPage && (
+                              <button
+                                type="button"
+                                onClick={() => handleInsertInlineHistory(entry)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-[#1a73e8] hover:bg-[#155ec2] text-white transition-colors whitespace-nowrap shrink-0"
+                              >
+                                {insertedHistoryId === entry.id ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Inserted</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ArrowDownToLine className="w-3 h-3" />
+                                    <span>Insert into Page</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {entry.pageId &&
+                              entry.pageId !== currentPage?.id &&
+                              allPages.some((p) => p.id === entry.pageId) && (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigatePage(entry.pageId!)}
+                                  className="text-[11px] font-medium text-[#1a73e8] dark:text-blue-400 hover:underline px-1.5 py-1 whitespace-nowrap shrink-0"
+                                >
+                                  Open page
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : (
+        <>
         {/* Model Selector & Context Controls */}
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
           {availableModels.length > 0 && (
@@ -926,6 +1450,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </button>
           </div>
         </form>
+        </>
+        )}
       </aside>
     </>
   );

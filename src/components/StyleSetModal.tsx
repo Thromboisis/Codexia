@@ -15,8 +15,12 @@ import {
 } from 'lucide-react';
 import {
   BUILT_IN_STYLE_SETS,
+  DEFAULT_LINE_HEIGHT,
+  DEFAULT_PARAGRAPH_SPACING,
   DEFAULT_STYLE_SET_ID,
   STYLE_FONT_OPTIONS,
+  STYLE_LINE_HEIGHT_OPTIONS,
+  STYLE_PARAGRAPH_SPACING_OPTIONS,
   STYLE_SIZE_OPTIONS,
   STYLE_SLOT_META,
   STYLE_WEIGHT_OPTIONS,
@@ -504,6 +508,53 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                 </div>
               </div>
 
+              {/* Line Spacing & Paragraph Spacing Defaults */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold cx-muted">
+                    Default Line Spacing
+                  </label>
+                  <select
+                    value={editingDraft.lineHeight || DEFAULT_LINE_HEIGHT}
+                    onChange={(e) =>
+                      setEditingDraft((prev) =>
+                        prev ? { ...prev, lineHeight: e.target.value } : null
+                      )
+                    }
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border cx-border cx-surface cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    aria-label="Default line spacing"
+                  >
+                    {STYLE_LINE_HEIGHT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold cx-muted">
+                    Default Paragraph Spacing
+                  </label>
+                  <select
+                    value={editingDraft.paragraphSpacing || DEFAULT_PARAGRAPH_SPACING}
+                    onChange={(e) =>
+                      setEditingDraft((prev) =>
+                        prev ? { ...prev, paragraphSpacing: e.target.value } : null
+                      )
+                    }
+                    className="w-full px-2.5 py-2 text-xs rounded-lg border cx-border cx-surface cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    aria-label="Default paragraph spacing"
+                  >
+                    {STYLE_PARAGRAPH_SPACING_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               {/* Live Document Preview Strip (plus actual page updates live behind this floating modal) */}
               <div
                 className="rounded-xl border border-black/15 dark:border-white/15 p-4 space-y-1.5 shadow-inner"
@@ -545,11 +596,27 @@ export const StyleSetModal: React.FC<StyleSetModalProps> = ({
                     fontWeight: Number(editingDraft.normal.fontWeight),
                     fontStyle: editingDraft.normal.italic ? 'italic' : 'normal',
                     color: editingDraft.normal.color,
-                    lineHeight: 1.55,
+                    lineHeight: editingDraft.lineHeight || DEFAULT_LINE_HEIGHT,
+                    marginBottom: 0,
                   }}
                 >
                   Normal body text stays completely independent of your app UI theme so every page
                   reads exactly the way you designed it.
+                </p>
+                <p
+                  style={{
+                    fontFamily: editingDraft.normal.fontFamily,
+                    fontSize: editingDraft.normal.fontSize,
+                    fontWeight: Number(editingDraft.normal.fontWeight),
+                    fontStyle: editingDraft.normal.italic ? 'italic' : 'normal',
+                    color: editingDraft.normal.color,
+                    lineHeight: editingDraft.lineHeight || DEFAULT_LINE_HEIGHT,
+                    marginTop: editingDraft.paragraphSpacing || DEFAULT_PARAGRAPH_SPACING,
+                    marginBottom: 0,
+                  }}
+                >
+                  A second paragraph previews the exact gap between paragraphs and line rhythm
+                  across longer lore entries.
                 </p>
               </div>
 

@@ -27,6 +27,8 @@ import {
   createNewProject,
   createPage,
   createRevision,
+  deleteAiChatSession,
+  deleteAiInlineHistoryEntry,
   deletePages,
   deleteServerCustomTheme,
   deployExampleProject,
@@ -35,10 +37,14 @@ import {
   getServerCustomThemes,
   getServerDefaultTheme,
   isDataDirLockedByEnv,
+  listAiChatSessions,
+  listAiInlineHistory,
   listRevisions,
   loadWorkspace,
   openExistingProject,
+  recordAiInlineHistory,
   reorderPages,
+  saveAiChatSession,
   saveServerCustomTheme,
   setProjectFolder,
   setServerDefaultAiModel,
@@ -781,15 +787,35 @@ export async function startCodexiaServer(
           ].join('\n\n')
         : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
 
+      const aiInfo = getActiveAiInfo();
+      const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
+
       const rewrittenMarkdown = await generateAiCompletion({
         systemInstruction,
         messages: [{ role: 'user', content: prompt }],
-        model: sanitizeModelId(requestedModel),
+        model: effectiveModel,
       });
+
+      let historyEntry = null;
+      try {
+        historyEntry = recordAiInlineHistory({
+          pageId: currentPageId || null,
+          pageTitle: currentPageTitle || 'Untitled Page',
+          mode: isDraftAtCursor ? 'cursor' : 'selection',
+          instruction: instruction.trim(),
+          selectedText: trimmedSelection,
+          rewrittenMarkdown,
+          model: effectiveModel,
+          providerLabel: aiInfo.providerLabel,
+        });
+      } catch {
+        // Non-fatal: logging failure should never block returning the AI output
+      }
 
       res.json({
         rewrittenMarkdown,
         matchedSources: retrieval.matchedSources,
+        historyEntry,
       });
     } catch (err) {
       const formatted = formatAiError(err);
@@ -801,6 +827,75 @@ export async function startCodexiaServer(
   app.post('/api/ai/inline', requireAppAuth, handleAiInline);
   app.post('/api/gemini/chat', requireAppAuth, handleAiChat);
   app.post('/api/gemini/inline', requireAppAuth, handleAiInline);
+
+  // Persistent AI Co-Writer History endpoints (Sidebar chat threads & Inline Ask AI logs)
+  app.get('/api/ai/history', requireAppAuth, (req, res) => {
+    try {
+      const loaded = loadWorkspace();
+      if (!loaded.hasActiveProject) {
+        res.json({ chatSessions: [], inlineEntries: [] });
+        return;
+      }
+      const rawPageId = typeof req.query.pageId === 'string' ? req.query.pageId.trim() : '';
+      const chatSessions = listAiChatSessions();
+      const inlineEntries = listAiInlineHistory(rawPageId || undefined);
+      res.json({ chatSessions, inlineEntries });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load AI history.',
+      });
+    }
+  });
+
+  app.post('/api/ai/history/chats', requireAppAuth, (req, res) => {
+    try {
+      const body = req.body as {
+        id?: string;
+        title?: string;
+        pageId?: string | null;
+        pageTitle?: string;
+        model?: string;
+        providerLabel?: string;
+        messages?: unknown[];
+      };
+      const session = saveAiChatSession({
+        id: body.id,
+        title: body.title,
+        pageId: body.pageId,
+        pageTitle: body.pageTitle,
+        model: body.model,
+        providerLabel: body.providerLabel,
+        messages: Array.isArray(body.messages) ? body.messages : [],
+      });
+      res.json({ session });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to save chat conversation.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/history/chats/:sessionId', requireAppAuth, (req, res) => {
+    try {
+      deleteAiChatSession(String(req.params.sessionId || ''));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete chat conversation.',
+      });
+    }
+  });
+
+  app.delete('/api/ai/history/inline/:entryId', requireAppAuth, (req, res) => {
+    try {
+      deleteAiInlineHistoryEntry(String(req.params.entryId || ''));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete inline history entry.',
+      });
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

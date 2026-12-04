@@ -29,11 +29,15 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowUpDown,
   Bold,
   Check,
   ChevronDown,
+  Clock,
   Code,
   Columns3,
+  Copy,
+  Cpu,
   Heading1,
   Heading2,
   Heading3,
@@ -49,6 +53,7 @@ import {
   MessageSquareQuote,
   Minus,
   Plus,
+  RotateCcw,
   Rows3,
   SlidersHorizontal,
   Sparkles,
@@ -68,13 +73,18 @@ import {
   FontSizeExtension,
   getActiveTableHeaderColor,
   IndentExtension,
+  SpacingExtension,
   StyledTableCell,
   StyledTableHeader,
   SubscriptExtension,
   SuperscriptExtension,
   WikiLinkExtension,
 } from './tiptapExtensions';
-import { requestAiInlineRewrite } from '../../lib/geminiClient';
+import {
+  deleteAiInlineHistoryEntryRemote,
+  fetchAiHistory,
+  requestAiInlineRewrite,
+} from '../../lib/geminiClient';
 import {
   CodexiaDocProvider,
   sanitizeCollaboratorColor,
@@ -83,12 +93,19 @@ import {
 } from '../../lib/collabClient';
 import { fetchLocalPage, getSessionToken } from '../../lib/storageService';
 import {
+  STYLE_LINE_HEIGHT_OPTIONS,
+  STYLE_PARAGRAPH_SPACING_OPTIONS,
+} from '../../lib/pageStyleUtils';
+import {
   detectRequestedHeaderColor,
+  formatRelativeTime,
   getBacklinks,
   markdownToRichHtml,
 } from '../../lib/wikiUtils';
 import {
   TABLE_HEADER_PRESETS,
+  type ActiveAiConfigInfo,
+  type AiInlineHistoryEntry,
   type InlineDiffPreview,
   type PageStyleSet,
   type StyleSlotKey,
@@ -109,6 +126,9 @@ interface WikiEditorProps {
   collaborator: CollaboratorIdentity;
   useFullWikiContext: boolean;
   aiModel?: string;
+  aiInfo?: ActiveAiConfigInfo | null;
+  selectedAiModel?: string | null;
+  onChangeAiModel?: (model: string | null) => void;
   onContentChange: (html: string) => void;
   onNavigatePage: (pageId: string) => void;
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
@@ -168,7 +188,7 @@ const QUICK_AI_CURSOR_PROMPTS = [
   'Add a bulleted timeline of key events',
 ];
 
-type RibbonMenuKey = 'style' | 'font' | 'size' | 'color' | 'highlight' | null;
+type RibbonMenuKey = 'style' | 'font' | 'size' | 'color' | 'highlight' | 'spacing' | null;
 
 type StylePresetId =
   | 'normal'
@@ -262,6 +282,9 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     collaborator,
     useFullWikiContext,
     aiModel,
+    aiInfo,
+    selectedAiModel,
+    onChangeAiModel,
     onContentChange,
     onNavigatePage,
     onQuickCreateLinkedPage,
@@ -270,6 +293,16 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   },
   ref
 ) {
+  const availableAiModels = aiInfo?.availableModels || [];
+  const validSelectedAiModel =
+    selectedAiModel && availableAiModels.some((m) => m.id === selectedAiModel)
+      ? selectedAiModel
+      : null;
+  const effectiveAiModel = validSelectedAiModel || aiInfo?.model || aiModel || undefined;
+  const defaultAiModelDisplay =
+    availableAiModels.find((m) => m.id === aiInfo?.model)?.label ||
+    aiInfo?.model ||
+    'Configured';
   const containerRef = useRef<HTMLDivElement>(null);
   const ribbonRef = useRef<HTMLDivElement>(null);
   const initialHtmlRef = useRef<string>(page.contentHtml);
@@ -314,6 +347,35 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [inlineLoading, setInlineLoading] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [diffPreview, setDiffPreview] = useState<InlineDiffPreview | null>(null);
+
+  // Inline Ask AI history browser state
+  const [inlineHistoryOpen, setInlineHistoryOpen] = useState(false);
+  const [inlineHistoryAllPages, setInlineHistoryAllPages] = useState(false);
+  const [inlineHistoryEntries, setInlineHistoryEntries] = useState<AiInlineHistoryEntry[]>([]);
+  const [inlineHistoryLoading, setInlineHistoryLoading] = useState(false);
+  const [expandedInlineHistId, setExpandedInlineHistId] = useState<string | null>(null);
+  const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
+
+  const loadInlineHistory = useCallback(
+    async (allPagesScope: boolean) => {
+      setInlineHistoryLoading(true);
+      try {
+        const data = await fetchAiHistory(allPagesScope ? undefined : page.id);
+        setInlineHistoryEntries(data.inlineEntries);
+      } catch {
+        // Non-fatal
+      } finally {
+        setInlineHistoryLoading(false);
+      }
+    },
+    [page.id]
+  );
+
+  useEffect(() => {
+    if (inlinePromptOpen && inlineHistoryOpen) {
+      void loadInlineHistory(inlineHistoryAllPages);
+    }
+  }, [inlinePromptOpen, inlineHistoryOpen, inlineHistoryAllPages, loadInlineHistory]);
 
   const slashCommands: SlashCommandItem[] = useMemo(
     () => [
@@ -441,6 +503,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         types: ['heading', 'paragraph', 'tableCell', 'tableHeader'],
       }),
       IndentExtension,
+      SpacingExtension,
       Table.configure({
         resizable: true,
       }),
@@ -878,10 +941,14 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         instruction: promptToRun,
         currentPage: page,
         useFullWikiContext,
-        model: aiModel || undefined,
+        model: effectiveAiModel,
       });
       const headerColor = detectRequestedHeaderColor(promptToRun);
       const rewrittenHtml = markdownToRichHtml(result.rewrittenMarkdown, allPages, headerColor);
+      if (result.historyEntry) {
+        const recorded = result.historyEntry;
+        setInlineHistoryEntries((prev) => [recorded, ...prev.filter((e) => e.id !== recorded.id)]);
+      }
       setDiffPreview({
         originalText: inlineSelectionRange.text,
         rewrittenMarkdown: result.rewrittenMarkdown,
@@ -990,6 +1057,13 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const activeHighlightColor = editor.isActive('highlight')
     ? highlightAttrs.color || '#fef08a'
     : '';
+  const activeBlockSpacingAttrs = (
+    editor.isActive('heading')
+      ? editor.getAttributes('heading')
+      : editor.getAttributes('paragraph')
+  ) as { lineHeight?: string | null; paragraphSpacing?: string | null };
+  const activeLineHeight = activeBlockSpacingAttrs.lineHeight || null;
+  const activeParagraphSpacing = activeBlockSpacingAttrs.paragraphSpacing || null;
 
   const applyStylePreset = (presetId: StylePresetId) => {
     const chain = editor.chain().focus();
@@ -1528,6 +1602,130 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           >
             <IndentIncrease className="w-3.5 h-3.5" />
           </button>
+
+          {/* Line & Paragraph Spacing Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'spacing' ? null : 'spacing'))}
+              className={`inline-flex items-center gap-0.5 rounded-md transition-colors shrink-0 min-h-[30px] px-1.5 ${
+                openRibbonMenu === 'spacing' || Boolean(activeLineHeight || activeParagraphSpacing)
+                  ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Line & Paragraph Spacing"
+              aria-label="Line and Paragraph Spacing"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-2.5 h-2.5 opacity-70" />
+            </button>
+
+            {openRibbonMenu === 'spacing' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute right-0 top-full mt-1 z-40 w-60 rounded-xl border cx-border cx-canvas shadow-xl p-2 space-y-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                    Line Spacing
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetLineHeight().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                      !activeLineHeight
+                        ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                        : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span>Page Default ({activeStyleSet.lineHeight || '1.72'})</span>
+                    {!activeLineHeight && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                  {STYLE_LINE_HEIGHT_OPTIONS.map((opt) => {
+                    const selected = activeLineHeight === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          editor.chain().focus().setLineHeight(opt.value).run();
+                          setOpenRibbonMenu(null);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t cx-border pt-2 space-y-0.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                    Space After Paragraph
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetParagraphSpacing().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                      !activeParagraphSpacing
+                        ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                        : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <span>Page Default ({activeStyleSet.paragraphSpacing || '14px'})</span>
+                    {!activeParagraphSpacing && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                  {STYLE_PARAGRAPH_SPACING_OPTIONS.map((opt) => {
+                    const selected = activeParagraphSpacing === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          editor.chain().focus().setParagraphSpacing(opt.value).run();
+                          setOpenRibbonMenu(null);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                          selected
+                            ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                            : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t cx-border pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenRibbonMenu(null);
+                      onOpenStyleManager();
+                    }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs font-medium text-[var(--cx-link)] hover:bg-[var(--cx-accent)]/10 transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    <span>Edit Page Default Spacing…</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Row 2: Ask AI + Quick Block Insert */}
@@ -1839,7 +2037,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         {/* Inline "Ask AI" Rewrite / Draft-at-Cursor Bar + Diff Preview (stays visible under sticky ribbon) */}
         {inlinePromptOpen && inlineSelectionRange && (
           <div className="rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
-            <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div className="flex flex-wrap items-center gap-2 text-sm font-semibold cx-heading">
                 <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />
                 <span>Ask AI — Inline Co-Writer</span>
@@ -1848,21 +2046,271 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setInlinePromptOpen(false);
-                  setDiffPreview(null);
-                  setInlineError(null);
-                }}
-                className="p-1.5 rounded-md cx-muted hover:bg-black/5 dark:hover:bg-white/10"
-                aria-label="Close inline AI panel"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInlineHistoryOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    inlineHistoryOpen
+                      ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                      : 'cx-border cx-canvas cx-muted hover:text-[var(--cx-heading)]'
+                  }`}
+                  title="View past inline Ask AI prompts and responses"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>History</span>
+                </button>
+                {availableAiModels.length > 0 && onChangeAiModel && (
+                  <label className="inline-flex items-center gap-1.5 text-xs cx-muted">
+                    <Cpu className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+                    <span className="sr-only">AI Model</span>
+                    <select
+                      value={validSelectedAiModel || ''}
+                      onChange={(e) => onChangeAiModel(e.target.value ? e.target.value : null)}
+                      disabled={inlineLoading}
+                      aria-label="Select AI model for inline co-writer"
+                      className="max-w-[210px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    >
+                      <option value="">Server Default ({defaultAiModelDisplay})</option>
+                      {availableAiModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInlinePromptOpen(false);
+                    setInlineHistoryOpen(false);
+                    setDiffPreview(null);
+                    setInlineError(null);
+                  }}
+                  className="p-1.5 rounded-md cx-muted hover:bg-black/5 dark:hover:bg-white/10"
+                  aria-label="Close inline AI panel"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {!diffPreview ? (
+            {inlineHistoryOpen ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b cx-border">
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border cx-border cx-canvas">
+                    <button
+                      type="button"
+                      onClick={() => setInlineHistoryAllPages(false)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        !inlineHistoryAllPages
+                          ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                          : 'cx-muted hover:text-[var(--cx-heading)]'
+                      }`}
+                    >
+                      This Page
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineHistoryAllPages(true)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        inlineHistoryAllPages
+                          ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                          : 'cx-muted hover:text-[var(--cx-heading)]'
+                      }`}
+                    >
+                      All Pages
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInlineHistoryOpen(false)}
+                    className="text-xs font-medium text-[var(--cx-link)] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Back to Prompt
+                  </button>
+                </div>
+
+                {inlineHistoryLoading && inlineHistoryEntries.length === 0 ? (
+                  <div className="flex items-center gap-2 text-xs cx-muted py-4 justify-center">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cx-accent)]" />
+                    <span>Loading inline history…</span>
+                  </div>
+                ) : inlineHistoryEntries.length === 0 ? (
+                  <p className="text-xs cx-muted py-4 text-center">
+                    {inlineHistoryAllPages
+                      ? 'No inline Ask AI prompts have been logged yet.'
+                      : 'No inline Ask AI prompts logged on this page yet. Switch to All Pages to browse other pages.'}
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                    {inlineHistoryEntries.map((entry) => {
+                      const expanded = expandedInlineHistId === entry.id;
+                      return (
+                        <div
+                          key={entry.id}
+                          className="rounded-lg border cx-border cx-canvas overflow-hidden"
+                        >
+                          <div className="px-3 py-2 flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedInlineHistId(expanded ? null : entry.id)
+                              }
+                              className="flex-1 min-w-0 text-left space-y-0.5"
+                            >
+                              <div className="text-xs font-semibold cx-heading line-clamp-2">
+                                {entry.instruction}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] cx-muted tabular-nums">
+                                <span>
+                                  {entry.mode === 'cursor' ? 'Insert at cursor' : 'Rewrite'}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatRelativeTime(entry.createdAt)}</span>
+                                {inlineHistoryAllPages && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="truncate max-w-[140px]">
+                                      {entry.pageTitle}
+                                    </span>
+                                  </>
+                                )}
+                                {entry.model && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">{entry.model}</span>
+                                  </>
+                                )}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await deleteAiInlineHistoryEntryRemote(entry.id);
+                                  setInlineHistoryEntries((prev) =>
+                                    prev.filter((e) => e.id !== entry.id)
+                                  );
+                                } catch {
+                                  // ignore
+                                }
+                              }}
+                              className="p-1 rounded-md cx-muted hover:text-red-500 transition-colors shrink-0"
+                              title="Delete history entry"
+                              aria-label="Delete inline history entry"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {expanded && (
+                            <div className="px-3 pb-3 pt-2 border-t cx-border space-y-2">
+                              {entry.selectedText && (
+                                <div className="space-y-1">
+                                  <div className="text-[11px] font-medium cx-muted">
+                                    Original Selection
+                                  </div>
+                                  <div className="text-xs cx-muted cx-surface rounded-md p-2 max-h-24 overflow-y-auto whitespace-pre-wrap">
+                                    {entry.selectedText}
+                                  </div>
+                                </div>
+                              )}
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-medium cx-muted">AI Output</div>
+                                <div className="text-xs cx-heading cx-surface rounded-md p-2.5 max-h-44 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                                  {entry.rewrittenMarkdown}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(
+                                        entry.rewrittenMarkdown
+                                      );
+                                      setCopiedInlineHistId(entry.id);
+                                      setTimeout(
+                                        () =>
+                                          setCopiedInlineHistId((curr) =>
+                                            curr === entry.id ? null : curr
+                                          ),
+                                        1800
+                                      );
+                                    } catch {
+                                      // ignore
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  {copiedInlineHistId === entry.id ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onSnapshotBeforeRewrite(
+                                      `Before inserting past AI output: ${entry.instruction.slice(0, 50)}`
+                                    );
+                                    const headerColor = detectRequestedHeaderColor(
+                                      entry.instruction || entry.rewrittenMarkdown
+                                    );
+                                    const html = markdownToRichHtml(
+                                      entry.rewrittenMarkdown,
+                                      allPages,
+                                      headerColor
+                                    );
+                                    const docSize = editor.state.doc.content.size;
+                                    const pos = Math.max(
+                                      0,
+                                      Math.min(inlineSelectionRange.to, docSize)
+                                    );
+                                    editor
+                                      .chain()
+                                      .focus()
+                                      .setTextSelection(pos)
+                                      .insertContent(html)
+                                      .run();
+                                    setInlineHistoryOpen(false);
+                                    setInlinePromptOpen(false);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md cx-accent-btn transition-opacity whitespace-nowrap shrink-0"
+                                >
+                                  <span>Insert at Cursor</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setInlineInstruction(entry.instruction);
+                                    setDiffPreview(null);
+                                    setInlineHistoryOpen(false);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border cx-border cx-surface cx-muted hover:text-[var(--cx-heading)] transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reuse Prompt</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : !diffPreview ? (
               <>
                 {inlineSelectionRange.mode === 'selection' ? (
                   <div className="text-xs cx-muted mb-2.5 line-clamp-2 italic">

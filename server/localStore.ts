@@ -7,6 +7,9 @@ import { sanitizePageStyleSet } from '../src/lib/pageStyleUtils';
 import { sanitizeCustomTheme } from '../src/lib/themeUtils';
 import {
   isBuiltInThemeId,
+  type AiChatSession,
+  type AiInlineHistoryEntry,
+  type ChatMessage,
   type CustomThemeDefinition,
   type PageKind,
   type PageRevision,
@@ -887,3 +890,291 @@ export function createRevision(params: {
   writeJsonAtomic(revFile, rev);
   return rev;
 }
+
+// ============================================================================
+// AI Co-Writer Persistent History (Sidebar Chat Sessions & Inline Prompts)
+// Stored inside <dataDir>/ai-history/{chats,inline}/ alongside pages & revisions
+// ============================================================================
+
+const MAX_CHAT_SESSIONS = 100;
+const MAX_CHAT_MESSAGES_PER_SESSION = 100;
+const MAX_INLINE_HISTORY_ENTRIES = 200;
+
+function getAiHistoryDir(dataDir: string): string {
+  return path.join(dataDir, 'ai-history');
+}
+
+function getAiChatsDir(dataDir: string): string {
+  return path.join(getAiHistoryDir(dataDir), 'chats');
+}
+
+function getAiInlineDir(dataDir: string): string {
+  return path.join(getAiHistoryDir(dataDir), 'inline');
+}
+
+function sanitizeChatMessageForStorage(raw: unknown): ChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const role = obj.role === 'assistant' ? 'assistant' : obj.role === 'user' ? 'user' : null;
+  if (!role) return null;
+  const content = typeof obj.content === 'string' ? obj.content.slice(0, 50000) : '';
+  if (!content.trim()) return null;
+  const rawId = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const id = isValidId(rawId)
+    ? rawId
+    : `msg-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+  const msg: ChatMessage = {
+    id,
+    role,
+    content,
+    createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : Date.now(),
+    usedFullWikiContext: typeof obj.usedFullWikiContext === 'boolean' ? obj.usedFullWikiContext : undefined,
+    totalPagesInWiki: typeof obj.totalPagesInWiki === 'number' ? obj.totalPagesInWiki : undefined,
+    estimatedCharsSent: typeof obj.estimatedCharsSent === 'number' ? obj.estimatedCharsSent : undefined,
+    fullWikiChars: typeof obj.fullWikiChars === 'number' ? obj.fullWikiChars : undefined,
+    lookupReason: typeof obj.lookupReason === 'string' ? obj.lookupReason.slice(0, 500) : undefined,
+    autoFetchedCount: typeof obj.autoFetchedCount === 'number' ? obj.autoFetchedCount : undefined,
+  };
+
+  if (Array.isArray(obj.matchedSources)) {
+    msg.matchedSources = obj.matchedSources
+      .slice(0, 20)
+      .filter((s): s is NonNullable<ChatMessage['matchedSources']>[number] =>
+        Boolean(s && typeof s === 'object' && typeof (s as Record<string, unknown>).id === 'string')
+      )
+      .map((s) => ({
+        id: String(s.id).slice(0, 128),
+        title: String(s.title || 'Untitled').slice(0, 200),
+        icon: String(s.icon || '📄').slice(0, 16),
+        path: String(s.path || '').slice(0, 300),
+        score: typeof s.score === 'number' ? s.score : 0,
+        reason:
+          s.reason === 'current-page' ||
+          s.reason === 'direct-match' ||
+          s.reason === 'linked-neighbor' ||
+          s.reason === 'ai-requested'
+            ? s.reason
+            : 'direct-match',
+      }));
+  }
+
+  return msg;
+}
+
+function pruneOldestJsonFiles(dirPath: string, maxKeep: number): void {
+  if (!fs.existsSync(dirPath)) return;
+  const files = fs.readdirSync(dirPath).filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+  if (files.length <= maxKeep) return;
+
+  const entries: Array<{ filePath: string; stamp: number }> = [];
+  for (const file of files) {
+    const full = assertSafePathInside(dirPath, path.join(dirPath, file));
+    try {
+      const parsed = JSON.parse(fs.readFileSync(full, 'utf8')) as {
+        updatedAt?: number;
+        createdAt?: number;
+      };
+      const stamp = Number(parsed?.updatedAt || parsed?.createdAt || 0);
+      entries.push({ filePath: full, stamp });
+    } catch {
+      entries.push({ filePath: full, stamp: 0 });
+    }
+  }
+
+  entries.sort((a, b) => b.stamp - a.stamp);
+  for (const stale of entries.slice(maxKeep)) {
+    try {
+      fs.unlinkSync(stale.filePath);
+    } catch {
+      // ignore unlink error
+    }
+  }
+}
+
+export function listAiChatSessions(): AiChatSession[] {
+  const dataDir = requireActiveDataDir();
+  const chatsDir = getAiChatsDir(dataDir);
+  if (!fs.existsSync(chatsDir)) return [];
+
+  const files = fs.readdirSync(chatsDir).filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+  const sessions: AiChatSession[] = [];
+  for (const file of files) {
+    try {
+      const target = assertSafePathInside(chatsDir, path.join(chatsDir, file));
+      const parsed = JSON.parse(fs.readFileSync(target, 'utf8')) as AiChatSession;
+      if (parsed && parsed.id && Array.isArray(parsed.messages)) {
+        sessions.push(parsed);
+      }
+    } catch {
+      // ignore corrupted session file
+    }
+  }
+  return sessions.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function saveAiChatSession(input: {
+  id?: string;
+  title?: string;
+  pageId?: string | null;
+  pageTitle?: string;
+  model?: string;
+  providerLabel?: string;
+  messages: unknown[];
+}): AiChatSession {
+  const dataDir = requireActiveDataDir();
+  const chatsDir = getAiChatsDir(dataDir);
+  fs.mkdirSync(chatsDir, { recursive: true });
+
+  const cleanMessages = (Array.isArray(input.messages) ? input.messages : [])
+    .slice(-MAX_CHAT_MESSAGES_PER_SESSION)
+    .map(sanitizeChatMessageForStorage)
+    .filter((m): m is ChatMessage => m !== null);
+
+  if (cleanMessages.length === 0) {
+    throw new Error('Cannot save an empty chat session.');
+  }
+
+  const requestedId = typeof input.id === 'string' ? input.id.trim() : '';
+  const id =
+    requestedId && isValidId(requestedId)
+      ? requestedId
+      : `chat-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+  const targetFile = assertSafePathInside(chatsDir, path.join(chatsDir, `${id}.json`));
+  let existingCreatedAt = Date.now();
+  if (fs.existsSync(targetFile)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(targetFile, 'utf8')) as Partial<AiChatSession>;
+      if (typeof existing.createdAt === 'number' && Number.isFinite(existing.createdAt)) {
+        existingCreatedAt = existing.createdAt;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const firstUserMsg = cleanMessages.find((m) => m.role === 'user');
+  const rawTitle =
+    typeof input.title === 'string' && input.title.trim()
+      ? input.title.trim()
+      : firstUserMsg?.content.replace(/\s+/g, ' ').trim() || 'Untitled Conversation';
+
+  const cleanPageId =
+    typeof input.pageId === 'string' && isValidId(input.pageId.trim())
+      ? input.pageId.trim()
+      : undefined;
+
+  const session: AiChatSession = {
+    id,
+    title: rawTitle.slice(0, 120),
+    pageId: cleanPageId,
+    pageTitle:
+      typeof input.pageTitle === 'string' && input.pageTitle.trim()
+        ? input.pageTitle.trim().slice(0, 200)
+        : undefined,
+    model:
+      typeof input.model === 'string' && input.model.trim()
+        ? input.model.trim().slice(0, 120)
+        : undefined,
+    providerLabel:
+      typeof input.providerLabel === 'string' && input.providerLabel.trim()
+        ? input.providerLabel.trim().slice(0, 120)
+        : undefined,
+    messages: cleanMessages,
+    createdAt: existingCreatedAt,
+    updatedAt: Date.now(),
+  };
+
+  writeJsonAtomic(targetFile, session);
+  pruneOldestJsonFiles(chatsDir, MAX_CHAT_SESSIONS);
+  return session;
+}
+
+export function deleteAiChatSession(sessionId: string): void {
+  if (!isValidId(sessionId)) {
+    throw new Error('Invalid chat session ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  const chatsDir = getAiChatsDir(dataDir);
+  const targetFile = assertSafePathInside(chatsDir, path.join(chatsDir, `${sessionId}.json`));
+  if (fs.existsSync(targetFile)) {
+    fs.unlinkSync(targetFile);
+  }
+}
+
+export function listAiInlineHistory(pageId?: string): AiInlineHistoryEntry[] {
+  const dataDir = requireActiveDataDir();
+  const inlineDir = getAiInlineDir(dataDir);
+  if (!fs.existsSync(inlineDir)) return [];
+
+  const filterPageId = pageId && isValidId(pageId) ? pageId : undefined;
+  const files = fs.readdirSync(inlineDir).filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+  const entries: AiInlineHistoryEntry[] = [];
+  for (const file of files) {
+    try {
+      const target = assertSafePathInside(inlineDir, path.join(inlineDir, file));
+      const parsed = JSON.parse(fs.readFileSync(target, 'utf8')) as AiInlineHistoryEntry;
+      if (parsed && parsed.id) {
+        if (!filterPageId || parsed.pageId === filterPageId) {
+          entries.push(parsed);
+        }
+      }
+    } catch {
+      // ignore corrupted entry
+    }
+  }
+  return entries.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function recordAiInlineHistory(input: {
+  pageId?: string | null;
+  pageTitle?: string;
+  mode: 'selection' | 'cursor';
+  instruction: string;
+  selectedText: string;
+  rewrittenMarkdown: string;
+  model: string;
+  providerLabel: string;
+}): AiInlineHistoryEntry {
+  const dataDir = requireActiveDataDir();
+  const inlineDir = getAiInlineDir(dataDir);
+  fs.mkdirSync(inlineDir, { recursive: true });
+
+  const id = `inl-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const cleanPageId =
+    typeof input.pageId === 'string' && isValidId(input.pageId.trim())
+      ? input.pageId.trim()
+      : undefined;
+
+  const entry: AiInlineHistoryEntry = {
+    id,
+    pageId: cleanPageId,
+    pageTitle: String(input.pageTitle || 'Untitled Page').trim().slice(0, 200) || 'Untitled Page',
+    mode: input.mode === 'cursor' ? 'cursor' : 'selection',
+    instruction: String(input.instruction || '').trim().slice(0, 4000),
+    selectedText: String(input.selectedText || '').slice(0, 12000),
+    rewrittenMarkdown: String(input.rewrittenMarkdown || '').slice(0, 100000),
+    model: String(input.model || '').trim().slice(0, 120),
+    providerLabel: String(input.providerLabel || 'AI Co-Writer').trim().slice(0, 120),
+    createdAt: Date.now(),
+  };
+
+  const targetFile = assertSafePathInside(inlineDir, path.join(inlineDir, `${id}.json`));
+  writeJsonAtomic(targetFile, entry);
+  pruneOldestJsonFiles(inlineDir, MAX_INLINE_HISTORY_ENTRIES);
+  return entry;
+}
+
+export function deleteAiInlineHistoryEntry(entryId: string): void {
+  if (!isValidId(entryId)) {
+    throw new Error('Invalid inline history entry ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  const inlineDir = getAiInlineDir(dataDir);
+  const targetFile = assertSafePathInside(inlineDir, path.join(inlineDir, `${entryId}.json`));
+  if (fs.existsSync(targetFile)) {
+    fs.unlinkSync(targetFile);
+  }
+}
+

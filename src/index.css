@@ -235,12 +235,16 @@ html[data-theme="tavern"] {
   font-size: var(--page-normal-size, 16px);
   font-weight: var(--page-normal-weight, 400);
   font-style: var(--page-normal-style, normal);
-  line-height: 1.72;
+  line-height: var(--page-line-height, 1.72);
   color: var(--page-normal-color, #1e293b);
 }
 
 .codexia-editor .ProseMirror > * + * {
-  margin-top: 0.85rem;
+  margin-top: var(--page-paragraph-spacing, 14px);
+}
+
+.codexia-editor .ProseMirror > [data-para-spacing] + * {
+  margin-top: 0;
 }
 
 .codexia-editor .ProseMirror h1 {

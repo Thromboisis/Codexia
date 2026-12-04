@@ -1,5 +1,7 @@
 import { getAuthHeaders } from './storageService';
 import type {
+  AiChatSession,
+  AiInlineHistoryEntry,
   AiLookupMode,
   ChatMessage,
   ContextualSourceMatch,
@@ -25,6 +27,7 @@ export interface AiChatResponse {
 export interface AiInlineResponse {
   rewrittenMarkdown: string;
   matchedSources: ContextualSourceMatch[];
+  historyEntry?: AiInlineHistoryEntry | null;
 }
 
 export async function sendAiChat(params: {
@@ -126,7 +129,84 @@ export async function requestAiInlineRewrite(params: {
   return {
     rewrittenMarkdown: data.rewrittenMarkdown,
     matchedSources: data.matchedSources || [],
+    historyEntry: data.historyEntry || null,
   };
+}
+
+export async function fetchAiHistory(pageId?: string): Promise<{
+  chatSessions: AiChatSession[];
+  inlineEntries: AiInlineHistoryEntry[];
+}> {
+  const query = pageId ? `?pageId=${encodeURIComponent(pageId)}` : '';
+  const response = await fetch(`/api/ai/history${query}`, {
+    headers: getAuthHeaders(),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    chatSessions?: AiChatSession[];
+    inlineEntries?: AiInlineHistoryEntry[];
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Failed to load AI history (${response.status})`);
+  }
+  return {
+    chatSessions: Array.isArray(data.chatSessions) ? data.chatSessions : [],
+    inlineEntries: Array.isArray(data.inlineEntries) ? data.inlineEntries : [],
+  };
+}
+
+export async function saveAiChatSessionRemote(params: {
+  id?: string | null;
+  title?: string;
+  pageId?: string | null;
+  pageTitle?: string;
+  model?: string;
+  providerLabel?: string;
+  messages: ChatMessage[];
+}): Promise<AiChatSession> {
+  const response = await fetch('/api/ai/history/chats', {
+    method: 'POST',
+    headers: getAuthHeaders(),
+    body: JSON.stringify({
+      id: params.id || undefined,
+      title: params.title,
+      pageId: params.pageId || null,
+      pageTitle: params.pageTitle,
+      model: params.model,
+      providerLabel: params.providerLabel,
+      messages: params.messages.filter((m) => !m.pendingLookup && m.content.trim().length > 0),
+    }),
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    session?: AiChatSession;
+    error?: string;
+  };
+  if (!response.ok || !data.session) {
+    throw new Error(data.error || `Failed to save chat history (${response.status})`);
+  }
+  return data.session;
+}
+
+export async function deleteAiChatSessionRemote(sessionId: string): Promise<void> {
+  const response = await fetch(`/api/ai/history/chats/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!response.ok) {
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `Failed to delete chat session (${response.status})`);
+  }
+}
+
+export async function deleteAiInlineHistoryEntryRemote(entryId: string): Promise<void> {
+  const response = await fetch(`/api/ai/history/inline/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  if (!response.ok) {
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || `Failed to delete inline history entry (${response.status})`);
+  }
 }
 
 export async function fetchLoreIndexStatus(): Promise<LoreIndexStatus> {
