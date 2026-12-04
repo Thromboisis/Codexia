@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('codexiaAdmin', {
   setDefaultAiModel: (model) => ipcRenderer.invoke('codexia-admin:set-default-ai-model', model),
   updatePrefs: (partial) => ipcRenderer.invoke('codexia-admin:update-prefs', partial),
   checkUpdates: () => ipcRenderer.invoke('codexia-admin:check-updates'),
+  downloadUpdate: () => ipcRenderer.invoke('codexia-admin:download-update'),
+  installUpdate: () => ipcRenderer.invoke('codexia-admin:install-update'),
   openReleasePage: () => ipcRenderer.invoke('codexia-admin:open-release-page'),
   hideToTray: () => ipcRenderer.invoke('codexia-admin:hide-to-tray'),
   quit: () => ipcRenderer.invoke('codexia-admin:quit'),

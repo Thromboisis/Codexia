@@ -6,6 +6,7 @@
 
   let currentLocalUrl = 'http://localhost:3000';
   let editingThemeId = null;
+  let lastPayload = null;
 
   const BUILTIN_THEMES = [
     { id: 'light', label: 'Daylight (Light)' },
@@ -113,6 +114,7 @@
 
   function renderPayload(payload) {
     if (!payload) return;
+    lastPayload = payload;
 
     currentLocalUrl = payload.localUrl || `http://localhost:${payload.port || 3000}`;
     $('serverStatusText').textContent = `Running on port ${payload.port || 3000}`;
@@ -333,21 +335,72 @@
         $('appVersionText').textContent = `v${upd.currentVersion}`;
       }
       const banner = $('updateBanner');
+      const bannerText = $('updateBannerText');
+      const bannerSub = $('updateBannerSub');
+      const actionBtn = $('downloadUpdateBtn');
+      const notesBtn = $('releaseNotesBtn');
+      const progressTrack = $('updateProgressTrack');
+      const progressFill = $('updateProgressFill');
+
       if (upd.updateAvailable && upd.latestVersion) {
-        $('updateBannerText').textContent = `Update v${upd.latestVersion} is available (installed: v${upd.currentVersion})`;
         banner.classList.remove('hidden');
+
+        if (upd.status === 'downloading') {
+          const pct = Math.max(0, Math.min(100, Number(upd.downloadPercent) || 0));
+          bannerText.textContent = `Downloading update v${upd.latestVersion}… ${pct}%`;
+          if (upd.totalBytes > 0) {
+            const doneMb = (upd.downloadedBytes / (1024 * 1024)).toFixed(1);
+            const totalMb = (upd.totalBytes / (1024 * 1024)).toFixed(1);
+            const speedText =
+              upd.bytesPerSecond > 0
+                ? ` · ${(upd.bytesPerSecond / (1024 * 1024)).toFixed(1)} MB/s`
+                : '';
+            bannerSub.textContent = `${doneMb} / ${totalMb} MB${speedText}`;
+            bannerSub.classList.remove('hidden');
+          } else {
+            bannerSub.classList.add('hidden');
+          }
+          progressFill.style.width = `${pct}%`;
+          progressTrack.classList.remove('hidden');
+          actionBtn.disabled = true;
+          actionBtn.textContent = `Downloading… ${pct}%`;
+          notesBtn.classList.add('hidden');
+        } else if (upd.status === 'downloaded') {
+          bannerText.textContent = `Update v${upd.latestVersion} is ready to install`;
+          bannerSub.textContent = 'Codexia will restart automatically after applying the update.';
+          bannerSub.classList.remove('hidden');
+          progressTrack.classList.add('hidden');
+          actionBtn.disabled = false;
+          actionBtn.textContent = 'Install & Restart';
+          notesBtn.classList.remove('hidden');
+        } else if (upd.canInstallInPlace) {
+          bannerText.textContent = `Update v${upd.latestVersion} is available (installed: v${upd.currentVersion})`;
+          bannerSub.textContent = 'In-place delta update ready — no manual installer needed.';
+          bannerSub.classList.remove('hidden');
+          progressTrack.classList.add('hidden');
+          actionBtn.disabled = false;
+          actionBtn.textContent = 'Download Update';
+          notesBtn.classList.remove('hidden');
+        } else {
+          bannerText.textContent = `Update v${upd.latestVersion} is available (installed: v${upd.currentVersion})`;
+          bannerSub.classList.add('hidden');
+          progressTrack.classList.add('hidden');
+          actionBtn.disabled = false;
+          actionBtn.textContent = 'Download from GitHub';
+          notesBtn.classList.add('hidden');
+        }
       } else {
         banner.classList.add('hidden');
       }
 
       const notice = $('updateStatusNotice');
-      if (upd.lastCheckManual) {
+      if (upd.error) {
+        showNotice(notice, upd.error, false);
+      } else if (upd.lastCheckManual) {
         if (upd.checking) {
           showNotice(notice, 'Checking GitHub Releases for updates…', true);
         } else if (upd.updateAvailable && upd.latestVersion) {
           notice.classList.add('hidden');
-        } else if (upd.error) {
-          showNotice(notice, upd.error, false);
         } else if (upd.checkedAt) {
           showNotice(
             notice,
@@ -355,6 +408,8 @@
             true
           );
         }
+      } else {
+        notice.classList.add('hidden');
       }
     }
   }
@@ -659,7 +714,29 @@
     }
   });
 
-  $('downloadUpdateBtn').addEventListener('click', () => {
+  $('downloadUpdateBtn').addEventListener('click', async () => {
+    const upd = lastPayload?.update;
+    if (!upd) {
+      void api.openReleasePage();
+      return;
+    }
+    if (upd.status === 'downloaded' && upd.canInstallInPlace) {
+      $('downloadUpdateBtn').disabled = true;
+      $('downloadUpdateBtn').textContent = 'Installing…';
+      await api.installUpdate();
+      return;
+    }
+    if (upd.canInstallInPlace) {
+      $('downloadUpdateBtn').disabled = true;
+      $('downloadUpdateBtn').textContent = 'Starting…';
+      const payload = await api.downloadUpdate();
+      if (payload) renderPayload(payload);
+      return;
+    }
+    void api.openReleasePage();
+  });
+
+  $('releaseNotesBtn').addEventListener('click', () => {
     void api.openReleasePage();
   });
 

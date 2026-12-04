@@ -14,6 +14,13 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
+let autoUpdater = null;
+try {
+  ({ autoUpdater } = require('electron-updater'));
+} catch {
+  autoUpdater = null;
+}
+
 const GITHUB_REPO = 'Thromboisis/Codexia';
 const RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases/latest`;
@@ -54,16 +61,39 @@ function getAppDisplayVersion() {
   return pkgVersion;
 }
 
+function canUseAutoUpdater() {
+  if (!autoUpdater || !app.isPackaged) return false;
+  if (process.platform === 'win32') {
+    // NSIS installs support in-place delta updates; portable .exe falls back to GitHub Releases
+    return !process.env.PORTABLE_EXECUTABLE_FILE;
+  }
+  if (process.platform === 'linux') {
+    // AppImage supports in-place delta updates; .deb is managed by system package manager
+    return Boolean(process.env.APPIMAGE);
+  }
+  // Unsigned macOS builds cannot use Squirrel.Mac in-place replacement; use GitHub Releases download
+  return false;
+}
+
 let updateState = {
   checking: false,
+  status: 'idle', // 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded'
+  canInstallInPlace: false,
   currentVersion: getAppDisplayVersion(),
   latestVersion: null,
   updateAvailable: false,
+  downloadPercent: 0,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  bytesPerSecond: 0,
   releaseUrl: RELEASES_PAGE_URL,
   checkedAt: null,
   lastCheckManual: false,
   error: null,
 };
+
+let autoUpdaterInitialized = false;
+let lastProgressNotifyAt = 0;
 
 function parseVersionParts(raw) {
   const cleaned = String(raw || '')
@@ -105,18 +135,124 @@ function sanitizeReleaseUrl(rawUrl) {
   return RELEASES_PAGE_URL;
 }
 
-async function checkForUpdates(silent = false) {
-  if (updateState.checking) return updateState;
-  const currentVersion = getAppDisplayVersion();
-  updateState = {
-    ...updateState,
-    checking: true,
-    currentVersion,
-    lastCheckManual: !silent,
-    error: null,
-  };
-  notifyAdminRefresh();
+function initAutoUpdater() {
+  if (autoUpdaterInitialized || !canUseAutoUpdater()) return;
+  autoUpdaterInitialized = true;
 
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.allowPrerelease = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    updateState = {
+      ...updateState,
+      checking: true,
+      status: 'checking',
+      error: null,
+    };
+    notifyAdminRefresh();
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    const currentVersion = getAppDisplayVersion();
+    const latestVersion = formatDisplayVersion(info?.version || '');
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: 'available',
+      canInstallInPlace: true,
+      currentVersion,
+      latestVersion,
+      updateAvailable: true,
+      downloadPercent: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      bytesPerSecond: 0,
+      releaseUrl: sanitizeReleaseUrl(
+        latestVersion
+          ? `https://github.com/${GITHUB_REPO}/releases/tag/v${latestVersion}`
+          : RELEASES_PAGE_URL
+      ),
+      checkedAt: Date.now(),
+      error: null,
+    };
+    refreshTrayMenu();
+    notifyAdminRefresh();
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: 'idle',
+      canInstallInPlace: true,
+      currentVersion: getAppDisplayVersion(),
+      latestVersion: null,
+      updateAvailable: false,
+      downloadPercent: 0,
+      checkedAt: Date.now(),
+      error: null,
+    };
+    refreshTrayMenu();
+    notifyAdminRefresh();
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    const percent = Math.max(0, Math.min(100, Math.round(Number(progress?.percent) || 0)));
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: 'downloading',
+      downloadPercent: percent,
+      downloadedBytes: Number(progress?.transferred) || 0,
+      totalBytes: Number(progress?.total) || 0,
+      bytesPerSecond: Number(progress?.bytesPerSecond) || 0,
+      error: null,
+    };
+    const now = Date.now();
+    if (now - lastProgressNotifyAt >= 180 || percent === 100) {
+      lastProgressNotifyAt = now;
+      refreshTrayMenu();
+      notifyAdminRefresh();
+    }
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    const latestVersion = formatDisplayVersion(info?.version || updateState.latestVersion || '');
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: 'downloaded',
+      canInstallInPlace: true,
+      latestVersion: latestVersion || updateState.latestVersion,
+      updateAvailable: true,
+      downloadPercent: 100,
+      error: null,
+    };
+    refreshTrayMenu();
+    notifyAdminRefresh();
+  });
+
+  autoUpdater.on('error', (err) => {
+    const wasDownloading = updateState.status === 'downloading';
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: wasDownloading && updateState.updateAvailable ? 'available' : updateState.status === 'checking' ? 'idle' : updateState.status,
+      error: wasDownloading
+        ? err instanceof Error
+          ? `Update download failed: ${err.message}`
+          : 'Update download failed. You can still download the installer from GitHub.'
+        : updateState.error,
+    };
+    refreshTrayMenu();
+    notifyAdminRefresh();
+  });
+}
+
+async function checkGitHubReleasesFallback(silent = false) {
+  const currentVersion = getAppDisplayVersion();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
 
@@ -133,6 +269,8 @@ async function checkForUpdates(silent = false) {
       updateState = {
         ...updateState,
         checking: false,
+        status: 'idle',
+        canInstallInPlace: false,
         latestVersion: null,
         updateAvailable: false,
         releaseUrl: RELEASES_PAGE_URL,
@@ -149,6 +287,8 @@ async function checkForUpdates(silent = false) {
       updateState = {
         ...updateState,
         checking: false,
+        status: updateAvailable ? 'available' : 'idle',
+        canInstallInPlace: false,
         currentVersion,
         latestVersion,
         updateAvailable,
@@ -161,6 +301,7 @@ async function checkForUpdates(silent = false) {
     updateState = {
       ...updateState,
       checking: false,
+      status: 'idle',
       checkedAt: Date.now(),
       error: silent
         ? null
@@ -175,6 +316,107 @@ async function checkForUpdates(silent = false) {
   refreshTrayMenu();
   notifyAdminRefresh();
   return updateState;
+}
+
+async function checkForUpdates(silent = false) {
+  if (updateState.checking || updateState.status === 'downloading') return updateState;
+  if (updateState.status === 'downloaded') {
+    notifyAdminRefresh();
+    return updateState;
+  }
+
+  const currentVersion = getAppDisplayVersion();
+  updateState = {
+    ...updateState,
+    checking: true,
+    status: 'checking',
+    currentVersion,
+    lastCheckManual: !silent,
+    error: null,
+  };
+  notifyAdminRefresh();
+
+  if (canUseAutoUpdater()) {
+    initAutoUpdater();
+    try {
+      await autoUpdater.checkForUpdates();
+      // If event listeners already updated state, return immediately
+      if (!updateState.checking) {
+        return updateState;
+      }
+      updateState = {
+        ...updateState,
+        checking: false,
+        status: updateState.updateAvailable ? 'available' : 'idle',
+        checkedAt: Date.now(),
+      };
+      refreshTrayMenu();
+      notifyAdminRefresh();
+      return updateState;
+    } catch {
+      // Gracefully fall back to GitHub Releases API if latest.yml isn't published on an older release yet
+      return checkGitHubReleasesFallback(silent);
+    }
+  }
+
+  return checkGitHubReleasesFallback(silent);
+}
+
+async function downloadAvailableUpdate() {
+  if (!canUseAutoUpdater() || !updateState.updateAvailable) {
+    void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
+    return updateState;
+  }
+  if (updateState.status === 'downloading' || updateState.status === 'downloaded') {
+    return updateState;
+  }
+
+  initAutoUpdater();
+  updateState = {
+    ...updateState,
+    status: 'downloading',
+    downloadPercent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    bytesPerSecond: 0,
+    error: null,
+  };
+  refreshTrayMenu();
+  notifyAdminRefresh();
+
+  try {
+    await autoUpdater.downloadUpdate();
+  } catch (err) {
+    updateState = {
+      ...updateState,
+      status: 'available',
+      error:
+        err instanceof Error
+          ? `Update download failed: ${err.message}`
+          : 'Update download failed. You can still download from GitHub Releases.',
+    };
+    refreshTrayMenu();
+    notifyAdminRefresh();
+  }
+  return updateState;
+}
+
+function installDownloadedUpdate() {
+  if (!canUseAutoUpdater() || updateState.status !== 'downloaded') {
+    return false;
+  }
+  isQuitting = true;
+  if (serverHandle && typeof serverHandle.close === 'function') {
+    try {
+      serverHandle.close();
+    } catch {
+      // ignore close errors before relaunch
+    }
+  }
+  setImmediate(() => {
+    autoUpdater.quitAndInstall(false, true);
+  });
+  return true;
 }
 
 function notifyAdminRefresh() {
@@ -410,11 +652,30 @@ function buildTrayMenu() {
     },
   ];
 
-  if (updateState.updateAvailable && updateState.latestVersion) {
+  if (updateState.status === 'downloaded' && updateState.latestVersion) {
     items.push({
-      label: `Update Available (v${updateState.latestVersion}) — Download`,
+      label: `Install Update & Restart (v${updateState.latestVersion})`,
       click: () => {
-        void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
+        installDownloadedUpdate();
+      },
+    });
+  } else if (updateState.status === 'downloading' && updateState.latestVersion) {
+    items.push({
+      label: `Downloading Update v${updateState.latestVersion} (${updateState.downloadPercent}%)…`,
+      enabled: false,
+    });
+  } else if (updateState.updateAvailable && updateState.latestVersion) {
+    items.push({
+      label: updateState.canInstallInPlace
+        ? `Update Available (v${updateState.latestVersion}) — Download Now`
+        : `Update Available (v${updateState.latestVersion}) — Download`,
+      click: () => {
+        if (updateState.canInstallInPlace) {
+          showAdminWindow();
+          void downloadAvailableUpdate();
+        } else {
+          void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
+        }
       },
     });
   }
@@ -786,6 +1047,15 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:download-update', async () => {
+    await downloadAvailableUpdate();
+    return buildPanelPayload();
+  });
+
+  ipcMain.handle('codexia-admin:install-update', async () => {
+    return installDownloadedUpdate();
+  });
+
   ipcMain.handle('codexia-admin:open-release-page', async () => {
     void shell.openExternal(sanitizeReleaseUrl(updateState.releaseUrl));
     return true;
@@ -809,6 +1079,8 @@ app.whenReady().then(async () => {
     if (desktopPrefs.openBrowserOnStartup) {
       openWikiInBrowser();
     }
+
+    initAutoUpdater();
 
     // Quietly check Thromboisis/Codexia GitHub Releases shortly after startup
     setTimeout(() => {

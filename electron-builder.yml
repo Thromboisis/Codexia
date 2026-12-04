@@ -19,6 +19,12 @@ files:
   - "!.codexia-settings.json"
 
 asar: true
+generateUpdatesFilesForAllChannels: true
+
+publish:
+  - provider: github
+    owner: Thromboisis
+    repo: Codexia
 
 win:
   icon: build/icon.png
