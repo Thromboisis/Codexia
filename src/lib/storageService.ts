@@ -74,14 +74,6 @@ export async function loadLocalWorkspace(): Promise<LoadedWorkspacePayload> {
   return apiRequest<LoadedWorkspacePayload>('/api/workspace', { method: 'GET' });
 }
 
-export async function updateLocalWorkspaceName(workspaceName: string): Promise<WorkspaceProfile> {
-  const res = await apiRequest<{ profile: WorkspaceProfile }>('/api/workspace/meta', {
-    method: 'PUT',
-    body: JSON.stringify({ workspaceName }),
-  });
-  return res.profile;
-}
-
 export async function updateLocalWorkspaceStyles(params: {
   styleSets?: PageStyleSet[];
   defaultStyleSetId?: string;

@@ -39,18 +39,19 @@ function formatDisplayVersion(raw) {
 }
 
 function getAppDisplayVersion() {
+  const pkgVersion = formatDisplayVersion(app.getVersion());
   try {
     const versionFile = path.join(app.getAppPath(), 'VERSION');
     if (fs.existsSync(versionFile)) {
       const text = fs.readFileSync(versionFile, 'utf8').trim().replace(/^v/i, '');
       if (/^\d+\.\d+(\.\d+)?$/.test(text)) {
-        return text;
+        return isNewerVersion(pkgVersion, text) ? pkgVersion : formatDisplayVersion(text);
       }
     }
   } catch {
     // fall back to package.json version
   }
-  return formatDisplayVersion(app.getVersion());
+  return pkgVersion;
 }
 
 let updateState = {

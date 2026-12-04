@@ -1,7 +1,7 @@
 {
   "name": "codexia",
   "private": true,
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Local-first worldbuilding wiki and AI co-writer",
   "license": "MIT",
   "repository": {
@@ -48,7 +48,6 @@
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "marked": "^18.4.0",
-    "motion": "^12.23.24",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0"
@@ -57,7 +56,6 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "autoprefixer": "^10.4.21",
     "electron": "^35.0.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.28.0",

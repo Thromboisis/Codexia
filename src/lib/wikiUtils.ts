@@ -7,12 +7,6 @@ marked.setOptions({
   breaks: false,
 });
 
-export function generateSafeId(prefix = 'page'): string {
-  const randomPart = Math.random().toString(36).slice(2, 10);
-  const timePart = Date.now().toString(36);
-  return `${prefix}-${timePart}-${randomPart}`.slice(0, BLUEPRINT_LIMITS.MAX_ID_LEN);
-}
-
 export function sanitizeWikiHtml(html: string): string {
   return DOMPurify.sanitize(html, {
     ADD_ATTR: [
@@ -188,104 +182,6 @@ export function isDescendant(candidateId: string, ancestorId: string, pages: Wik
     curr = curr.parentId ? byId.get(curr.parentId) : undefined;
   }
   return false;
-}
-
-export function htmlToMarkdown(html: string): string {
-  if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
-    return extractPlainText(html);
-  }
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-
-  const walk = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      return node.textContent || '';
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) return '';
-
-    const el = node as HTMLElement;
-    const tag = el.tagName.toLowerCase();
-    const children = Array.from(el.childNodes).map(walk).join('');
-
-    if (el.hasAttribute('data-wiki-link')) {
-      return `[[${el.textContent?.trim() || ''}]]`;
-    }
-
-    switch (tag) {
-      case 'h1':
-        return `\n# ${children.trim()}\n\n`;
-      case 'h2':
-        return `\n## ${children.trim()}\n\n`;
-      case 'h3':
-        return `\n### ${children.trim()}\n\n`;
-      case 'p':
-        return `${children.trim()}\n\n`;
-      case 'strong':
-      case 'b':
-        return `**${children}**`;
-      case 'em':
-      case 'i':
-        return `*${children}*`;
-      case 'u':
-        return `<u>${children}</u>`;
-      case 'code':
-        return el.parentElement?.tagName.toLowerCase() === 'pre' ? children : `\`${children}\``;
-      case 'pre':
-        return `\n\`\`\`\n${children.trim()}\n\`\`\`\n\n`;
-      case 'hr':
-        return `\n---\n\n`;
-      case 'br':
-        return `\n`;
-      case 'blockquote':
-      case 'div':
-        if (tag === 'blockquote' || el.hasAttribute('data-callout')) {
-          const lines = children
-            .trim()
-            .split('\n')
-            .map((l) => `> ${l}`)
-            .join('\n');
-          return `\n${lines}\n\n`;
-        }
-        return children;
-      case 'ul': {
-        const items = Array.from(el.children)
-          .map((li) => `- ${walk(li).trim().replace(/\n+/g, ' ')}`)
-          .join('\n');
-        return `\n${items}\n\n`;
-      }
-      case 'ol': {
-        const items = Array.from(el.children)
-          .map((li, i) => `${i + 1}. ${walk(li).trim().replace(/\n+/g, ' ')}`)
-          .join('\n');
-        return `\n${items}\n\n`;
-      }
-      case 'table': {
-        const rows = Array.from(el.querySelectorAll('tr'));
-        if (rows.length === 0) return '';
-        const matrix = rows.map((tr) =>
-          Array.from(tr.children).map((cell) =>
-            walk(cell).trim().replace(/\n+/g, ' ').replace(/\|/g, '\\|')
-          )
-        );
-        const colCount = Math.max(...matrix.map((r) => r.length), 1);
-        const padded = matrix.map((r) =>
-          Array.from({ length: colCount }, (_, i) => r[i] ?? '')
-        );
-        const header = `| ${padded[0].join(' | ')} |`;
-        const sep = `| ${padded[0].map(() => '---').join(' | ')} |`;
-        const body = padded
-          .slice(1)
-          .map((r) => `| ${r.join(' | ')} |`)
-          .join('\n');
-        return `\n${header}\n${sep}${body ? `\n${body}` : ''}\n\n`;
-      }
-      default:
-        return children;
-    }
-  };
-
-  return walk(doc.body)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 export function extractSuggestedTitleFromMarkdown(markdown: string): string {

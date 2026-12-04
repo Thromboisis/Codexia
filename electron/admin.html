@@ -438,7 +438,10 @@
             </div>
           </div>
         </div>
-        <button id="openBrowserBtn" type="button" class="btn-primary">Open Wiki in Browser</button>
+        <div class="actions" style="flex-shrink: 0">
+          <button id="checkUpdatesBtn" type="button" class="btn-sm">Check for Updates</button>
+          <button id="openBrowserBtn" type="button" class="btn-primary">Open Wiki</button>
+        </div>
       </header>
 
       <!-- Update Available Banner -->
@@ -446,6 +449,9 @@
         <div id="updateBannerText" class="update-banner-text">Update available</div>
         <button id="downloadUpdateBtn" type="button" class="btn-primary btn-sm">Download Update</button>
       </div>
+
+      <!-- Manual Update Check Status Notice -->
+      <div id="updateStatusNotice" class="notice hidden" style="text-align: left"></div>
 
       <!-- Wiki Project Management -->
       <section id="projectCard" class="card">
@@ -662,13 +668,9 @@
       </section>
 
       <footer class="footer">
-        <div class="actions">
-          <button id="hideToTrayBtn" type="button">Hide to Tray</button>
-          <button id="checkUpdatesBtn" type="button" class="btn-sm">Check for Updates</button>
-        </div>
+        <button id="hideToTrayBtn" type="button">Hide to Tray</button>
         <button id="quitBtn" type="button" class="btn-danger">Stop Server &amp; Quit</button>
       </footer>
-      <div id="updateStatusNotice" class="notice hidden" style="text-align: left"></div>
     </div>
 
     <script src="admin.js"></script>

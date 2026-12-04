@@ -334,7 +334,7 @@
       }
       const banner = $('updateBanner');
       if (upd.updateAvailable && upd.latestVersion) {
-        $('updateBannerText').textContent = `Update v${upd.latestVersion} is available!`;
+        $('updateBannerText').textContent = `Update v${upd.latestVersion} is available (installed: v${upd.currentVersion})`;
         banner.classList.remove('hidden');
       } else {
         banner.classList.add('hidden');
@@ -345,15 +345,15 @@
         if (upd.checking) {
           showNotice(notice, 'Checking GitHub Releases for updates…', true);
         } else if (upd.updateAvailable && upd.latestVersion) {
-          showNotice(
-            notice,
-            `New version v${upd.latestVersion} is ready to download (installed: v${upd.currentVersion}).`,
-            true
-          );
+          notice.classList.add('hidden');
         } else if (upd.error) {
           showNotice(notice, upd.error, false);
         } else if (upd.checkedAt) {
-          showNotice(notice, `Codexia is up to date (v${upd.currentVersion || '1.3'}).`, true);
+          showNotice(
+            notice,
+            `You're up to date (v${upd.currentVersion || ''}).`,
+            true
+          );
         }
       }
     }
@@ -645,15 +645,11 @@
       renderPayload(payload);
       const upd = payload?.update;
       if (upd?.updateAvailable && upd.latestVersion) {
-        showNotice(
-          notice,
-          `New version v${upd.latestVersion} is ready to download (installed: v${upd.currentVersion}).`,
-          true
-        );
+        notice.classList.add('hidden');
       } else if (upd?.error) {
         showNotice(notice, upd.error, false);
       } else {
-        showNotice(notice, `Codexia is up to date (v${upd?.currentVersion || '1.3'}).`, true);
+        showNotice(notice, `You're up to date (v${upd?.currentVersion || ''}).`, true);
       }
     } catch {
       showNotice(notice, 'Could not check GitHub Releases right now.', false);

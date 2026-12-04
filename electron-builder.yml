@@ -17,9 +17,6 @@ files:
   - "!server/**"
   - "!codexia-data/**"
   - "!.codexia-settings.json"
-  - "!*.rules"
-  - "!*.test.ts"
-  - "!security_spec.md"
 
 asar: true
 
