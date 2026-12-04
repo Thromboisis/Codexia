@@ -295,6 +295,123 @@
         color: var(--muted);
         margin-top: 1px;
       }
+      .theme-divider {
+        border-top: 1px solid var(--border);
+        padding-top: 9px;
+        margin-top: 2px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .custom-theme-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .custom-theme-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--code-bg);
+      }
+      .custom-theme-meta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .theme-swatch-mini {
+        width: 34px;
+        height: 24px;
+        border-radius: 5px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        overflow: hidden;
+        display: flex;
+        flex-shrink: 0;
+      }
+      .theme-swatch-mini-side {
+        width: 11px;
+        height: 100%;
+      }
+      .theme-swatch-mini-body {
+        flex: 1;
+        padding: 4px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .theme-swatch-line {
+        height: 3px;
+        border-radius: 99px;
+      }
+      .color-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 6px;
+        width: 100%;
+      }
+      .color-field {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+      .color-field input[type='color'] {
+        width: 100%;
+        height: 28px;
+        padding: 1px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        cursor: pointer;
+      }
+      .theme-preview-card {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        overflow: hidden;
+        display: flex;
+        min-height: 66px;
+      }
+      .theme-preview-sidebar {
+        width: 30%;
+        padding: 8px;
+        font-size: 10.5px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .theme-preview-main {
+        flex: 1;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .theme-preview-heading {
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.2;
+      }
+      .theme-preview-text {
+        font-size: 11px;
+        line-height: 1.35;
+      }
+      .theme-preview-pill {
+        align-self: flex-start;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 5px;
+        margin-top: 2px;
+      }
       .footer {
         margin-top: auto;
         padding-top: 4px;
@@ -453,6 +570,73 @@
             <option value="midnight">Midnight Ink (Dark)</option>
             <option value="tavern">Hearthstone (Warm Dark)</option>
           </select>
+        </div>
+
+        <!-- Shared Custom Themes (available to all web users) -->
+        <div class="theme-divider">
+          <div class="row">
+            <span>
+              Shared custom themes
+              <span class="toggle-sub">Shown to everyone in the web interface</span>
+            </span>
+            <button id="newSharedThemeBtn" type="button" class="btn-sm">+ Create Theme</button>
+          </div>
+
+          <div id="sharedCustomThemesList" class="custom-theme-list"></div>
+
+          <div id="sharedThemeForm" class="inline-form hidden" style="flex-direction: column; gap: 9px">
+            <input
+              id="sharedThemeNameInput"
+              type="text"
+              placeholder="Theme name (e.g., Astral Citadel)"
+              maxlength="48"
+            />
+            <div class="color-grid">
+              <label class="color-field">
+                <span>Canvas</span>
+                <input id="sharedColorBg" type="color" value="#121624" />
+              </label>
+              <label class="color-field">
+                <span>Sidebar</span>
+                <input id="sharedColorSidebar" type="color" value="#1a2136" />
+              </label>
+              <label class="color-field">
+                <span>Heading</span>
+                <input id="sharedColorHeading" type="color" value="#ffffff" />
+              </label>
+              <label class="color-field">
+                <span>Text</span>
+                <input id="sharedColorText" type="color" value="#d6e0f5" />
+              </label>
+              <label class="color-field">
+                <span>Accent</span>
+                <input id="sharedColorAccent" type="color" value="#6366f1" />
+              </label>
+            </div>
+
+            <div id="sharedThemePreview" class="theme-preview-card">
+              <div id="previewSidebar" class="theme-preview-sidebar">
+                <strong id="previewBrand">Codexia</strong>
+                <span>Lore Page</span>
+              </div>
+              <div id="previewMain" class="theme-preview-main">
+                <div id="previewHeading" class="theme-preview-heading">Chapter Heading</div>
+                <div id="previewText" class="theme-preview-text">
+                  Readable lore body copy on your custom background.
+                </div>
+                <span id="previewAccent" class="theme-preview-pill">Accent Action</span>
+              </div>
+            </div>
+
+            <div class="actions" style="justify-content: flex-end">
+              <button id="cancelSharedThemeBtn" type="button" class="btn-sm">Cancel</button>
+              <button id="saveSharedThemeBtn" type="button" class="btn-primary btn-sm">
+                Save Shared Theme
+              </button>
+            </div>
+          </div>
+
+          <div id="themeNotice" class="notice hidden"></div>
         </div>
         <label class="toggle-item">
           <span>

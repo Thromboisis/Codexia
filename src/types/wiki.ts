@@ -1,18 +1,30 @@
 export type PageKind = 'collection' | 'page';
-export type ThemeId = 'light' | 'parchment' | 'sage' | 'dark' | 'midnight' | 'tavern';
+export type BuiltInThemeId = 'light' | 'parchment' | 'sage' | 'dark' | 'midnight' | 'tavern';
+export type ThemeId = string;
 export type ThemeMode = ThemeId;
 
+export interface CustomThemeColors {
+  bg: string;
+  sidebar: string;
+  heading: string;
+  text: string;
+  accent: string;
+}
+
+export interface CustomThemeDefinition {
+  id: string;
+  label: string;
+  description?: string;
+  scope: 'server' | 'local';
+  colors: CustomThemeColors;
+}
+
 export interface WikiThemeOption {
-  id: ThemeId;
+  id: BuiltInThemeId;
   label: string;
   description: string;
   isDark: boolean;
-  swatches: {
-    bg: string;
-    sidebar: string;
-    accent: string;
-    text: string;
-  };
+  swatches: CustomThemeColors;
 }
 
 export const WIKI_THEMES: WikiThemeOption[] = [
@@ -21,53 +33,109 @@ export const WIKI_THEMES: WikiThemeOption[] = [
     label: 'Daylight',
     description: 'Crisp white canvas with clean slate chrome',
     isDark: false,
-    swatches: { bg: '#ffffff', sidebar: '#f6f8fa', accent: '#1a73e8', text: '#0f172a' },
+    swatches: {
+      bg: '#ffffff',
+      sidebar: '#f6f8fa',
+      heading: '#0f172a',
+      text: '#1e293b',
+      accent: '#1a73e8',
+    },
   },
   {
     id: 'parchment',
     label: 'Parchment',
     description: 'Warm archival cream and burnished sepia ink',
     isDark: false,
-    swatches: { bg: '#faf6ee', sidebar: '#f1eadc', accent: '#b45309', text: '#2c241b' },
+    swatches: {
+      bg: '#faf6ee',
+      sidebar: '#f1eadc',
+      heading: '#1f160d',
+      text: '#342b21',
+      accent: '#b45309',
+    },
   },
   {
     id: 'sage',
     label: 'Botanical',
     description: 'Soft moss-tinted paper with deep forest accents',
     isDark: false,
-    swatches: { bg: '#f4f7f4', sidebar: '#e7efe8', accent: '#15803d', text: '#182b20' },
+    swatches: {
+      bg: '#f4f7f4',
+      sidebar: '#e7efe8',
+      heading: '#0e1f15',
+      text: '#1f3327',
+      accent: '#15803d',
+    },
   },
   {
     id: 'dark',
     label: 'Obsidian',
-    description: 'Deep charcoal dark mode for focused writing',
+    description: 'Deep charcoal dark mode with crisp high-contrast headings',
     isDark: true,
-    swatches: { bg: '#0d1117', sidebar: '#161b22', accent: '#3b82f6', text: '#f0f6fc' },
+    swatches: {
+      bg: '#0d1117',
+      sidebar: '#161b22',
+      heading: '#ffffff',
+      text: '#d8e1ec',
+      accent: '#3b82f6',
+    },
   },
   {
     id: 'midnight',
     label: 'Midnight Ink',
-    description: 'Starlit indigo surfaces with violet accents',
+    description: 'Starlit indigo surfaces with luminous sky-white headings',
     isDark: true,
-    swatches: { bg: '#0b1020', sidebar: '#121933', accent: '#818cf8', text: '#e2e8f0' },
+    swatches: {
+      bg: '#0b1020',
+      sidebar: '#111830',
+      heading: '#f0f4ff',
+      text: '#d5def2',
+      accent: '#818cf8',
+    },
   },
   {
     id: 'tavern',
     label: 'Hearthstone',
-    description: 'Warm espresso tones with amber candlelight highlights',
+    description: 'Warm espresso tones with golden ivory headings',
     isDark: true,
-    swatches: { bg: '#181412', sidebar: '#221c19', accent: '#d97706', text: '#ede6dc' },
+    swatches: {
+      bg: '#181412',
+      sidebar: '#221c19',
+      heading: '#fff6e0',
+      text: '#e6dccf',
+      accent: '#f59e0b',
+    },
   },
 ];
 
 export const VALID_THEME_IDS: ReadonlySet<string> = new Set(WIKI_THEMES.map((t) => t.id));
 
-export function isValidThemeId(value: unknown): value is ThemeId {
+export function isBuiltInThemeId(value: unknown): value is BuiltInThemeId {
   return typeof value === 'string' && VALID_THEME_IDS.has(value);
 }
 
-export function isDarkTheme(theme: ThemeId): boolean {
-  return theme === 'dark' || theme === 'midnight' || theme === 'tavern';
+export function isValidThemeId(value: unknown): value is BuiltInThemeId {
+  return isBuiltInThemeId(value);
+}
+
+export function isDarkTheme(theme: ThemeId, customThemes: CustomThemeDefinition[] = []): boolean {
+  if (theme === 'dark' || theme === 'midnight' || theme === 'tavern') return true;
+  if (theme === 'light' || theme === 'parchment' || theme === 'sage') return false;
+  const custom = customThemes.find((t) => t.id === theme);
+  if (custom) {
+    return isHexColorDark(custom.colors.bg);
+  }
+  return false;
+}
+
+export function isHexColorDark(hex: string): boolean {
+  const cleaned = String(hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return false;
+  const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+  const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+  const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum < 0.45;
 }
 
 export const BLUEPRINT_LIMITS = {
@@ -233,6 +301,7 @@ export interface ServerConfigInfo {
   projectKey?: string;
   desktopManaged: boolean;
   defaultTheme: ThemeId;
+  customThemes?: CustomThemeDefinition[];
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;

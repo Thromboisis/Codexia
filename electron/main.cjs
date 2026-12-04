@@ -727,6 +727,34 @@ app.whenReady().then(async () => {
     return buildPanelPayload();
   });
 
+  ipcMain.handle('codexia-admin:save-custom-theme', async (_event, themeInput) => {
+    try {
+      const saved = serverHandle?.saveCustomTheme(themeInput);
+      return { ok: true, theme: saved?.theme || null, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save custom theme.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
+  ipcMain.handle('codexia-admin:delete-custom-theme', async (_event, themeId) => {
+    try {
+      if (typeof themeId === 'string' && themeId.trim()) {
+        serverHandle?.deleteCustomTheme(themeId.trim());
+      }
+      return { ok: true, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to delete custom theme.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
   ipcMain.handle('codexia-admin:set-default-ai-model', async (_event, modelId) => {
     if (typeof modelId === 'string') {
       serverHandle?.setDefaultAiModel(modelId.trim());

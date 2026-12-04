@@ -5,6 +5,68 @@
   const $ = (id) => document.getElementById(id);
 
   let currentLocalUrl = 'http://localhost:3000';
+  let editingThemeId = null;
+
+  const BUILTIN_THEMES = [
+    { id: 'light', label: 'Daylight (Light)' },
+    { id: 'parchment', label: 'Parchment (Warm Light)' },
+    { id: 'sage', label: 'Botanical (Soft Light)' },
+    { id: 'dark', label: 'Obsidian (Dark)' },
+    { id: 'midnight', label: 'Midnight Ink (Dark)' },
+    { id: 'tavern', label: 'Hearthstone (Warm Dark)' },
+  ];
+
+  function isHexDark(hex) {
+    const clean = String(hex || '').replace(/^#/, '');
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return false;
+    const r = parseInt(clean.slice(0, 2), 16) / 255;
+    const g = parseInt(clean.slice(2, 4), 16) / 255;
+    const b = parseInt(clean.slice(4, 6), 16) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45;
+  }
+
+  function updateSharedThemePreview() {
+    const bg = $('sharedColorBg').value;
+    const sidebar = $('sharedColorSidebar').value;
+    const heading = $('sharedColorHeading').value;
+    const text = $('sharedColorText').value;
+    const accent = $('sharedColorAccent').value;
+
+    const previewSidebar = $('previewSidebar');
+    const previewBrand = $('previewBrand');
+    const previewMain = $('previewMain');
+    const previewHeading = $('previewHeading');
+    const previewText = $('previewText');
+    const previewAccent = $('previewAccent');
+
+    previewSidebar.style.background = sidebar;
+    previewSidebar.style.color = text;
+    previewBrand.style.color = heading;
+    previewMain.style.background = bg;
+    previewHeading.style.color = heading;
+    previewText.style.color = text;
+    previewAccent.style.background = accent;
+    previewAccent.style.color = isHexDark(accent) ? '#ffffff' : '#0f172a';
+  }
+
+  function openSharedThemeEditor(themeToEdit) {
+    editingThemeId = themeToEdit ? themeToEdit.id : null;
+    $('sharedThemeNameInput').value = themeToEdit ? themeToEdit.label : '';
+    $('sharedColorBg').value = themeToEdit?.colors?.bg || '#121624';
+    $('sharedColorSidebar').value = themeToEdit?.colors?.sidebar || '#1a2136';
+    $('sharedColorHeading').value = themeToEdit?.colors?.heading || '#ffffff';
+    $('sharedColorText').value = themeToEdit?.colors?.text || '#d6e0f5';
+    $('sharedColorAccent').value = themeToEdit?.colors?.accent || '#6366f1';
+    $('saveSharedThemeBtn').textContent = themeToEdit ? 'Update Shared Theme' : 'Save Shared Theme';
+    updateSharedThemePreview();
+    $('sharedThemeForm').classList.remove('hidden');
+    $('sharedThemeNameInput').focus();
+  }
+
+  function closeSharedThemeEditor() {
+    editingThemeId = null;
+    $('sharedThemeForm').classList.add('hidden');
+  }
 
   function showNotice(el, text, isOk) {
     if (!el) return;
@@ -125,8 +187,107 @@
         lockBadge.className = 'kv-value warn-text';
       }
 
-      if (st.defaultTheme && $('defaultThemeSelect')) {
-        $('defaultThemeSelect').value = st.defaultTheme;
+      const customThemes = Array.isArray(st.customThemes) ? st.customThemes : [];
+      const themeSelect = $('defaultThemeSelect');
+      if (themeSelect) {
+        themeSelect.textContent = '';
+        const builtInGroup = document.createElement('optgroup');
+        builtInGroup.label = 'Built-in Themes';
+        for (const t of BUILTIN_THEMES) {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          opt.textContent = t.label;
+          builtInGroup.appendChild(opt);
+        }
+        themeSelect.appendChild(builtInGroup);
+
+        if (customThemes.length > 0) {
+          const customGroup = document.createElement('optgroup');
+          customGroup.label = 'Shared Custom Themes';
+          for (const ct of customThemes) {
+            const opt = document.createElement('option');
+            opt.value = ct.id;
+            opt.textContent = `${ct.label} (Custom)`;
+            customGroup.appendChild(opt);
+          }
+          themeSelect.appendChild(customGroup);
+        }
+        themeSelect.value = st.defaultTheme || 'light';
+      }
+
+      const customList = $('sharedCustomThemesList');
+      if (customList) {
+        customList.textContent = '';
+        for (const ct of customThemes) {
+          const item = document.createElement('div');
+          item.className = 'custom-theme-item';
+
+          const meta = document.createElement('div');
+          meta.className = 'custom-theme-meta';
+
+          const swatch = document.createElement('div');
+          swatch.className = 'theme-swatch-mini';
+          swatch.style.background = ct.colors?.bg || '#121624';
+
+          const side = document.createElement('div');
+          side.className = 'theme-swatch-mini-side';
+          side.style.background = ct.colors?.sidebar || '#1a2136';
+
+          const body = document.createElement('div');
+          body.className = 'theme-swatch-mini-body';
+
+          const hLine = document.createElement('div');
+          hLine.className = 'theme-swatch-line';
+          hLine.style.width = '75%';
+          hLine.style.background = ct.colors?.heading || '#ffffff';
+
+          const aLine = document.createElement('div');
+          aLine.className = 'theme-swatch-line';
+          aLine.style.width = '50%';
+          aLine.style.background = ct.colors?.accent || '#6366f1';
+
+          body.appendChild(hLine);
+          body.appendChild(aLine);
+          swatch.appendChild(side);
+          swatch.appendChild(body);
+
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'kv-value';
+          labelSpan.style.textAlign = 'left';
+          labelSpan.textContent =
+            st.defaultTheme === ct.id ? `${ct.label} (Default)` : ct.label;
+
+          meta.appendChild(swatch);
+          meta.appendChild(labelSpan);
+
+          const btns = document.createElement('div');
+          btns.className = 'actions';
+          btns.style.gap = '5px';
+
+          const editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn-sm';
+          editBtn.textContent = 'Edit';
+          editBtn.addEventListener('click', () => openSharedThemeEditor(ct));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn-sm btn-danger';
+          delBtn.textContent = 'Delete';
+          delBtn.addEventListener('click', async () => {
+            const res = await api.deleteCustomTheme(ct.id);
+            if (res?.payload) renderPayload(res.payload);
+            if (editingThemeId === ct.id) closeSharedThemeEditor();
+            showNotice($('themeNotice'), `Deleted shared theme "${ct.label}".`, true);
+          });
+
+          btns.appendChild(editBtn);
+          btns.appendChild(delBtn);
+
+          item.appendChild(meta);
+          item.appendChild(btns);
+          customList.appendChild(item);
+        }
       }
 
       const ai = st.ai || {};
@@ -392,6 +553,55 @@
     const theme = e.target.value;
     const payload = await api.setDefaultTheme(theme);
     renderPayload(payload);
+    showNotice($('themeNotice'), 'Updated server default wiki theme.', true);
+  });
+
+  $('newSharedThemeBtn').addEventListener('click', () => {
+    openSharedThemeEditor(null);
+  });
+
+  $('cancelSharedThemeBtn').addEventListener('click', closeSharedThemeEditor);
+
+  for (const colorId of [
+    'sharedColorBg',
+    'sharedColorSidebar',
+    'sharedColorHeading',
+    'sharedColorText',
+    'sharedColorAccent',
+  ]) {
+    $(colorId).addEventListener('input', updateSharedThemePreview);
+  }
+
+  $('saveSharedThemeBtn').addEventListener('click', async () => {
+    const label = $('sharedThemeNameInput').value.trim();
+    if (!label) {
+      showNotice($('themeNotice'), 'Please enter a name for your custom theme.', false);
+      $('sharedThemeNameInput').focus();
+      return;
+    }
+    const themeInput = {
+      id: editingThemeId || undefined,
+      label,
+      colors: {
+        bg: $('sharedColorBg').value,
+        sidebar: $('sharedColorSidebar').value,
+        heading: $('sharedColorHeading').value,
+        text: $('sharedColorText').value,
+        accent: $('sharedColorAccent').value,
+      },
+    };
+    const res = await api.saveCustomTheme(themeInput);
+    if (res?.payload) renderPayload(res.payload);
+    if (res?.ok) {
+      closeSharedThemeEditor();
+      showNotice(
+        $('themeNotice'),
+        `Saved shared theme "${label}" — available now to all browser users.`,
+        true
+      );
+    } else {
+      showNotice($('themeNotice'), res?.error || 'Could not save custom theme.', false);
+    }
   });
 
   $('defaultAiModelSelect').addEventListener('change', async (e) => {

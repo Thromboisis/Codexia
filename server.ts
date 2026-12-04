@@ -4,7 +4,7 @@ import express from 'express';
 import type http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { ThemeId } from './src/types/wiki';
+import type { CustomThemeDefinition, ThemeId } from './src/types/wiki';
 import {
   formatAiError,
   generateAiCompletion,
@@ -28,14 +28,17 @@ import {
   createPage,
   createRevision,
   deletePages,
+  deleteServerCustomTheme,
   deployExampleProject,
   getActiveDataDir,
+  getServerCustomThemes,
   getServerDefaultTheme,
   isDataDirLockedByEnv,
   listRevisions,
   loadWorkspace,
   openExistingProject,
   reorderPages,
+  saveServerCustomTheme,
   setProjectFolder,
   setServerDefaultAiModel,
   setServerDefaultTheme,
@@ -134,6 +137,7 @@ export interface CodexiaServerStatus {
   allowExternalAccess: boolean;
   bindHost: string;
   defaultTheme: ThemeId;
+  customThemes: CustomThemeDefinition[];
   ai: ReturnType<typeof getActiveAiInfo>;
 }
 
@@ -147,6 +151,11 @@ export interface CodexiaServerHandle {
   openExistingProject: (targetDir: string) => CodexiaServerStatus;
   deployExampleProject: (targetDir?: string) => CodexiaServerStatus;
   setDefaultTheme: (theme: string) => CodexiaServerStatus;
+  saveCustomTheme: (themeInput: unknown) => {
+    theme: CustomThemeDefinition;
+    status: CodexiaServerStatus;
+  };
+  deleteCustomTheme: (themeId: string) => CodexiaServerStatus;
   setDefaultAiModel: (model: string) => CodexiaServerStatus;
   setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
 }
@@ -213,6 +222,7 @@ export async function startCodexiaServer(
       projectKey: getProjectKey(activeDir),
       desktopManaged: true,
       defaultTheme: getServerDefaultTheme(),
+      customThemes: getServerCustomThemes(),
       dataDir: '',
       dataDirLocked: true,
       envFilePath: '',
@@ -253,6 +263,7 @@ export async function startCodexiaServer(
         dataDirLocked: true,
         desktopManaged: true,
         defaultTheme: getServerDefaultTheme(),
+        customThemes: getServerCustomThemes(),
         envFilePath: '',
         ai: getActiveAiInfo(),
       });
@@ -746,6 +757,7 @@ export async function startCodexiaServer(
       allowExternalAccess: currentAllowExternal,
       bindHost: currentBindHost,
       defaultTheme: getServerDefaultTheme(),
+      customThemes: getServerCustomThemes(),
       ai: getActiveAiInfo(),
     };
   };
@@ -777,6 +789,16 @@ export async function startCodexiaServer(
 
   const updateDefaultThemeHandle = (theme: string) => {
     setServerDefaultTheme(theme);
+    return getStatus();
+  };
+
+  const saveCustomThemeHandle = (themeInput: unknown) => {
+    const theme = saveServerCustomTheme(themeInput);
+    return { theme, status: getStatus() };
+  };
+
+  const deleteCustomThemeHandle = (themeId: string) => {
+    deleteServerCustomTheme(themeId);
     return getStatus();
   };
 
@@ -858,6 +880,8 @@ export async function startCodexiaServer(
     openExistingProject: openProjectHandle,
     deployExampleProject: deployExampleHandle,
     setDefaultTheme: updateDefaultThemeHandle,
+    saveCustomTheme: saveCustomThemeHandle,
+    deleteCustomTheme: deleteCustomThemeHandle,
     setDefaultAiModel: updateDefaultAiModelHandle,
     setAllowExternalAccess: setAllowExternalAccessHandle,
   };

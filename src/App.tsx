@@ -42,10 +42,16 @@ import {
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
 import {
+  applyThemeToDocument,
+  sanitizeCustomTheme,
+} from './lib/themeUtils';
+import {
+  isBuiltInThemeId,
   isDarkTheme,
-  isValidThemeId,
   type ActiveAiConfigInfo,
   type AiLookupMode,
+  type CustomThemeColors,
+  type CustomThemeDefinition,
   type PageKind,
   type PageRevision,
   type ThemeId,
@@ -54,17 +60,37 @@ import {
 } from './types/wiki';
 
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
+const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
 
 function getCachedUserTheme(): ThemeId | null {
   try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (isValidThemeId(saved)) return saved;
+    const saved = localStorage.getItem(THEME_STORAGE_KEY)?.trim();
+    if (saved) return saved;
   } catch {
     // ignore storage restrictions
   }
   return null;
+}
+
+function getCachedLocalCustomThemes(): CustomThemeDefinition[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CUSTOM_THEMES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const valid: CustomThemeDefinition[] = [];
+    for (const item of parsed.slice(0, 24)) {
+      const clean = sanitizeCustomTheme(item, 'local');
+      if (clean && !valid.some((t) => t.id === clean.id)) {
+        valid.push(clean);
+      }
+    }
+    return valid;
+  } catch {
+    return [];
+  }
 }
 
 function getCachedAiModel(): string | null {
@@ -89,8 +115,27 @@ function getInitialLookupMode(): AiLookupMode {
 
 export default function App() {
   const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('light');
+  const [serverCustomThemes, setServerCustomThemes] = useState<CustomThemeDefinition[]>([]);
+  const [localCustomThemes, setLocalCustomThemes] = useState<CustomThemeDefinition[]>(
+    getCachedLocalCustomThemes
+  );
   const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
-  const theme: ThemeId = userTheme || serverDefaultTheme;
+
+  const allCustomThemes = useMemo(
+    () => [...serverCustomThemes, ...localCustomThemes],
+    [serverCustomThemes, localCustomThemes]
+  );
+
+  const isKnownTheme = useCallback(
+    (id: ThemeId | null): id is ThemeId =>
+      Boolean(id && (isBuiltInThemeId(id) || allCustomThemes.some((t) => t.id === id))),
+    [allCustomThemes]
+  );
+
+  const effectiveUserTheme = isKnownTheme(userTheme) ? userTheme : null;
+  const theme: ThemeId =
+    effectiveUserTheme || (isKnownTheme(serverDefaultTheme) ? serverDefaultTheme : 'light');
+
   const [bootState, setBootState] = useState<'loading' | 'locked' | 'ready'>('loading');
   const [passwordProtected, setPasswordProtected] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
@@ -125,16 +170,10 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const titleTimerRef = useRef<number | null>(null);
 
-  // Sync data-theme attribute and Tailwind v4 `.dark` class on <html>
+  // Sync built-in or custom theme CSS vars and Tailwind v4 `.dark` class on <html>
   useEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute('data-theme', theme);
-    if (isDarkTheme(theme)) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-  }, [theme]);
+    applyThemeToDocument(theme, allCustomThemes);
+  }, [theme, allCustomThemes]);
 
   const handleSelectTheme = useCallback((nextTheme: ThemeId) => {
     setUserTheme(nextTheme);
@@ -154,10 +193,48 @@ export default function App() {
     }
   }, []);
 
+  const handleSaveLocalCustomTheme = useCallback(
+    (draft: { id?: string; label: string; colors: CustomThemeColors }) => {
+      const clean = sanitizeCustomTheme(draft, 'local');
+      if (!clean) return;
+      setLocalCustomThemes((prev) => {
+        const idx = prev.findIndex((t) => t.id === clean.id);
+        const next =
+          idx >= 0 ? prev.map((t) => (t.id === clean.id ? clean : t)) : [...prev, clean].slice(0, 24);
+        try {
+          localStorage.setItem(LOCAL_CUSTOM_THEMES_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      handleSelectTheme(clean.id);
+    },
+    [handleSelectTheme]
+  );
+
+  const handleDeleteLocalCustomTheme = useCallback(
+    (themeId: string) => {
+      setLocalCustomThemes((prev) => {
+        const next = prev.filter((t) => t.id !== themeId);
+        try {
+          localStorage.setItem(LOCAL_CUSTOM_THEMES_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      if (userTheme === themeId) {
+        handleResetThemeToDefault();
+      }
+    },
+    [userTheme, handleResetThemeToDefault]
+  );
+
   const toggleTheme = useCallback(() => {
-    const nextTheme: ThemeId = isDarkTheme(theme) ? 'light' : 'dark';
+    const nextTheme: ThemeId = isDarkTheme(theme, allCustomThemes) ? 'light' : 'dark';
     handleSelectTheme(nextTheme);
-  }, [theme, handleSelectTheme]);
+  }, [theme, allCustomThemes, handleSelectTheme]);
 
   const handleChangeLookupMode = useCallback((mode: AiLookupMode) => {
     setLookupMode(mode);
@@ -282,7 +359,10 @@ export default function App() {
     (ws: LoadedWorkspacePayload) => {
       setHasActiveProject(ws.hasActiveProject);
       setProjectKey(ws.projectKey || '');
-      if (isValidThemeId(ws.defaultTheme)) setServerDefaultTheme(ws.defaultTheme);
+      if (Array.isArray(ws.customThemes)) setServerCustomThemes(ws.customThemes);
+      if (typeof ws.defaultTheme === 'string' && ws.defaultTheme.trim()) {
+        setServerDefaultTheme(ws.defaultTheme.trim());
+      }
       setProfile(ws.profile);
       setPages(ws.pages);
       setAiInfo(ws.ai);
@@ -311,7 +391,10 @@ export default function App() {
         const cfg = await fetchServerConfig();
         if (cancelled) return;
         setPasswordProtected(cfg.passwordProtected);
-        if (isValidThemeId(cfg.defaultTheme)) setServerDefaultTheme(cfg.defaultTheme);
+        if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+        if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+          setServerDefaultTheme(cfg.defaultTheme.trim());
+        }
         setAiInfo(cfg.ai);
         if (cfg.passwordProtected && !cfg.authenticated) {
           setBootState('locked');
@@ -330,7 +413,7 @@ export default function App() {
     };
   }, [hydrateWorkspace]);
 
-  // Auto-sync if user switches project or changes server default theme from the Desktop Control Panel
+  // Auto-sync if user switches project or updates themes/models from the Desktop Control Panel
   useEffect(() => {
     if (bootState !== 'ready') return;
     const onFocus = () => {
@@ -338,7 +421,10 @@ export default function App() {
         .then((cfg) => {
           setAiInfo(cfg.ai);
           setPasswordProtected(cfg.passwordProtected);
-          if (isValidThemeId(cfg.defaultTheme)) setServerDefaultTheme(cfg.defaultTheme);
+          if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
+          if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
+            setServerDefaultTheme(cfg.defaultTheme.trim());
+          }
           if (
             cfg.hasActiveProject !== hasActiveProject ||
             (cfg.projectKey !== undefined && cfg.projectKey !== projectKey)
@@ -662,6 +748,7 @@ export default function App() {
     return (
       <LoginScreen
         theme={theme}
+        customThemes={allCustomThemes}
         onToggleTheme={toggleTheme}
         onUnlock={handleUnlock}
         unlocking={unlocking}
@@ -674,6 +761,7 @@ export default function App() {
     return (
       <ProjectLauncher
         theme={theme}
+        customThemes={allCustomThemes}
         onToggleTheme={toggleTheme}
         onRefreshStatus={hydrateWorkspace}
       />
@@ -693,6 +781,7 @@ export default function App() {
           pages={pages}
           activePageId={activePageId}
           theme={theme}
+          customThemes={allCustomThemes}
           mobileOpen={sidebarMobileOpen}
           onCloseMobile={() => setSidebarMobileOpen(false)}
           onSelectPage={navigateToPage}
@@ -859,9 +948,9 @@ export default function App() {
                       value={titleDraft}
                       onChange={(e) => handleTitleChange(e.target.value)}
                       placeholder="Untitled Page"
-                      className="w-full font-display text-3xl sm:text-4xl font-semibold tracking-tight text-slate-950 dark:text-white bg-transparent border-none outline-none placeholder:text-slate-300 dark:placeholder:text-slate-700"
+                      className="w-full font-display text-3xl sm:text-4xl font-semibold tracking-tight cx-heading bg-transparent border-none outline-none placeholder:text-slate-300 dark:placeholder:text-slate-600"
                     />
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs cx-muted">
                       <span>{activePage.kind === 'collection' ? 'Collection' : 'Lore Page'}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{wordCount} words</span>
@@ -906,16 +995,16 @@ export default function App() {
             </div>
           ) : (
             <div className="max-w-md mx-auto py-24 text-center space-y-4">
-              <h2 className="font-display text-2xl font-semibold text-slate-900 dark:text-white">
+              <h2 className="font-display text-2xl font-semibold cx-heading">
                 Your Codex is Empty
               </h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400">
+              <p className="text-sm cx-muted">
                 Create your first worldbuilding collection or lore page to start writing.
               </p>
               <button
                 type="button"
                 onClick={() => void handleCreatePage('', 'collection')}
-                className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] rounded-xl"
+                className="px-5 py-2.5 text-sm font-semibold cx-accent-btn rounded-xl"
               >
                 Create First Collection
               </button>
@@ -950,7 +1039,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setAiPanelOpen(true)}
-          className="fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full bg-[#1a73e8] hover:bg-[#155ec2] text-white text-xs font-semibold shadow-lg min-h-[46px]"
+          className="fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full cx-accent-btn text-xs font-semibold shadow-lg min-h-[46px]"
           aria-label="Open AI Co-Writer"
         >
           <Sparkles className="w-4 h-4" />
@@ -974,9 +1063,13 @@ export default function App() {
         onRenameWorkspace={handleRenameWorkspace}
         theme={theme}
         serverDefaultTheme={serverDefaultTheme}
-        hasCustomTheme={userTheme !== null}
+        hasCustomTheme={effectiveUserTheme !== null}
+        serverCustomThemes={serverCustomThemes}
+        localCustomThemes={localCustomThemes}
         onSelectTheme={handleSelectTheme}
         onResetThemeToDefault={handleResetThemeToDefault}
+        onSaveLocalCustomTheme={handleSaveLocalCustomTheme}
+        onDeleteLocalCustomTheme={handleDeleteLocalCustomTheme}
         pages={pages}
       />
     </div>

@@ -3,8 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildStarterPages } from '../src/lib/seedData';
+import { sanitizeCustomTheme } from '../src/lib/themeUtils';
 import {
-  isValidThemeId,
+  isBuiltInThemeId,
+  type CustomThemeDefinition,
   type PageKind,
   type PageRevision,
   type ThemeId,
@@ -44,10 +46,12 @@ const BLOCKED_SYSTEM_PREFIXES = [
 ];
 
 const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:/-]{1,120}$/;
+const MAX_SERVER_CUSTOM_THEMES = 24;
 
 interface SettingsPointer {
   dataDir?: string;
   defaultTheme?: ThemeId;
+  customThemes?: CustomThemeDefinition[];
   defaultAiModel?: string;
 }
 
@@ -57,9 +61,25 @@ function readSettingsPointer(): SettingsPointer {
     if (fs.existsSync(pointerFile)) {
       const parsed = JSON.parse(fs.readFileSync(pointerFile, 'utf8')) as Partial<SettingsPointer>;
       if (parsed && typeof parsed === 'object') {
+        const customThemes: CustomThemeDefinition[] = [];
+        if (Array.isArray(parsed.customThemes)) {
+          for (const entry of parsed.customThemes.slice(0, MAX_SERVER_CUSTOM_THEMES)) {
+            const clean = sanitizeCustomTheme(entry, 'server');
+            if (clean && !customThemes.some((t) => t.id === clean.id)) {
+              customThemes.push(clean);
+            }
+          }
+        }
+        const rawDefault = typeof parsed.defaultTheme === 'string' ? parsed.defaultTheme.trim() : '';
+        const validDefault =
+          rawDefault &&
+          (isBuiltInThemeId(rawDefault) || customThemes.some((t) => t.id === rawDefault))
+            ? rawDefault
+            : undefined;
         return {
           dataDir: typeof parsed.dataDir === 'string' ? parsed.dataDir : undefined,
-          defaultTheme: isValidThemeId(parsed.defaultTheme) ? parsed.defaultTheme : undefined,
+          defaultTheme: validDefault,
+          customThemes,
           defaultAiModel:
             typeof parsed.defaultAiModel === 'string' && MODEL_ID_PATTERN.test(parsed.defaultAiModel.trim())
               ? parsed.defaultAiModel.trim()
@@ -83,17 +103,54 @@ function updateSettingsPointer(partial: Partial<SettingsPointer>): SettingsPoint
   return next;
 }
 
+export function getServerCustomThemes(): CustomThemeDefinition[] {
+  const raw = readSettingsPointer();
+  return raw.customThemes || [];
+}
+
+export function saveServerCustomTheme(themeInput: unknown): CustomThemeDefinition {
+  const clean = sanitizeCustomTheme(themeInput, 'server');
+  if (!clean) {
+    throw new Error('Custom theme requires a valid name and colors.');
+  }
+  const current = getServerCustomThemes();
+  const idx = current.findIndex((t) => t.id === clean.id);
+  let next: CustomThemeDefinition[];
+  if (idx >= 0) {
+    next = [...current];
+    next[idx] = clean;
+  } else {
+    if (current.length >= MAX_SERVER_CUSTOM_THEMES) {
+      throw new Error(`Maximum of ${MAX_SERVER_CUSTOM_THEMES} shared custom themes reached.`);
+    }
+    next = [...current, clean];
+  }
+  updateSettingsPointer({ customThemes: next });
+  return clean;
+}
+
+export function deleteServerCustomTheme(themeId: string): CustomThemeDefinition[] {
+  const targetId = String(themeId || '').trim();
+  const current = readSettingsPointer();
+  const nextThemes = (current.customThemes || []).filter((t) => t.id !== targetId);
+  const nextDefault = current.defaultTheme === targetId ? 'light' : current.defaultTheme;
+  updateSettingsPointer({ customThemes: nextThemes, defaultTheme: nextDefault });
+  return nextThemes;
+}
+
 export function getServerDefaultTheme(): ThemeId {
   const raw = readSettingsPointer();
   return raw.defaultTheme || 'light';
 }
 
 export function setServerDefaultTheme(theme: string): ThemeId {
-  if (!isValidThemeId(theme)) {
-    throw new Error(`Unsupported theme "${theme}".`);
+  const cleaned = String(theme || '').trim();
+  const serverThemes = getServerCustomThemes();
+  if (!isBuiltInThemeId(cleaned) && !serverThemes.some((t) => t.id === cleaned)) {
+    throw new Error(`Unsupported theme "${cleaned}".`);
   }
-  updateSettingsPointer({ defaultTheme: theme });
-  return theme;
+  updateSettingsPointer({ defaultTheme: cleaned });
+  return cleaned;
 }
 
 export function getServerDefaultAiModel(): string | undefined {

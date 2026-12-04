@@ -60,6 +60,7 @@ export interface LoadedWorkspacePayload {
   projectKey?: string;
   desktopManaged?: boolean;
   defaultTheme?: import('../types/wiki').ThemeId;
+  customThemes?: import('../types/wiki').CustomThemeDefinition[];
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;

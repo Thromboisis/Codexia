@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { BookOpen, Lock, Moon, Sun } from 'lucide-react';
-import { isDarkTheme, type ThemeId } from '../types/wiki';
+import { isDarkTheme, type CustomThemeDefinition, type ThemeId } from '../types/wiki';
 
 interface LoginScreenProps {
   theme: ThemeId;
+  customThemes?: CustomThemeDefinition[];
   onToggleTheme: () => void;
   onUnlock: (password: string) => Promise<void>;
   unlocking: boolean;
@@ -12,13 +13,14 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   theme,
+  customThemes = [],
   onToggleTheme,
   onUnlock,
   unlocking,
   authError,
 }) => {
   const [password, setPassword] = useState('');
-  const darkActive = isDarkTheme(theme);
+  const darkActive = isDarkTheme(theme, customThemes);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -52,7 +54,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Lock className="w-3.5 h-3.5" />
               <span>Workspace Access</span>
             </div>
-            <h1 className="font-display text-2xl font-semibold text-slate-950 dark:text-white">
+            <h1 className="font-display text-2xl font-semibold cx-heading">
               Unlock Your Codex
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">

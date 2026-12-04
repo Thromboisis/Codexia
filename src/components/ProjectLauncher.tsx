@@ -1,22 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookOpen, MonitorCog, Moon, RefreshCw, Sun } from 'lucide-react';
-import { isDarkTheme, type ThemeId } from '../types/wiki';
+import { isDarkTheme, type CustomThemeDefinition, type ThemeId } from '../types/wiki';
 
 interface ProjectLauncherProps {
   theme: ThemeId;
+  customThemes?: CustomThemeDefinition[];
   onToggleTheme: () => void;
   onRefreshStatus: () => Promise<void>;
 }
 
 export const ProjectLauncher: React.FC<ProjectLauncherProps> = ({
   theme,
+  customThemes = [],
   onToggleTheme,
   onRefreshStatus,
 }) => {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const darkActive = isDarkTheme(theme);
+  const darkActive = isDarkTheme(theme, customThemes);
 
   const checkStatus = useCallback(
     async (silent = false) => {
@@ -73,7 +75,7 @@ export const ProjectLauncher: React.FC<ProjectLauncherProps> = ({
               <MonitorCog className="w-6 h-6" />
             </div>
             <div className="space-y-1.5">
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-950 dark:text-white">
+              <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight cx-heading">
                 No Project Configured Yet
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">

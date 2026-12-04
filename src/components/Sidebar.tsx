@@ -17,9 +17,10 @@ import {
   X,
 } from 'lucide-react';
 import { buildPageTree, isDescendant } from '../lib/wikiUtils';
+import { getThemeLabel } from '../lib/themeUtils';
 import {
   isDarkTheme,
-  WIKI_THEMES,
+  type CustomThemeDefinition,
   type PageKind,
   type ThemeId,
   type WikiPage,
@@ -32,6 +33,7 @@ interface SidebarProps {
   pages: WikiPage[];
   activePageId: string | null;
   theme: ThemeId;
+  customThemes: CustomThemeDefinition[];
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectPage: (pageId: string) => void;
@@ -49,6 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pages,
   activePageId,
   theme,
+  customThemes,
   mobileOpen,
   onCloseMobile,
   onSelectPage,
@@ -261,8 +264,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const darkActive = isDarkTheme(theme);
-  const activeThemeLabel = WIKI_THEMES.find((t) => t.id === theme)?.label || 'Daylight';
+  const darkActive = isDarkTheme(theme, customThemes);
+  const activeThemeLabel = getThemeLabel(theme, customThemes);
 
   const sidebarContent = (
     <div className="flex flex-col h-full cx-sidebar border-r cx-border">
@@ -270,7 +273,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b cx-border">
         <div className="flex items-center gap-2 min-w-0">
           <BookOpen className="w-4 h-4 text-[var(--cx-accent)] shrink-0" />
-          <span className="font-display font-semibold text-base truncate">{workspaceName}</span>
+          <span className="font-display font-semibold text-base cx-heading truncate">
+            {workspaceName}
+          </span>
         </div>
         <button
           type="button"
