@@ -719,6 +719,21 @@ export function createPage(input: {
   return page;
 }
 
+export function getPage(pageId: string): WikiPage | null {
+  if (!isValidId(pageId)) {
+    throw new Error('Invalid page ID.');
+  }
+  const dataDir = requireActiveDataDir();
+  const targetFile = assertSafePathInside(
+    getPagesDir(dataDir),
+    path.join(getPagesDir(dataDir), `${pageId}.json`)
+  );
+  if (!fs.existsSync(targetFile)) {
+    return null;
+  }
+  return JSON.parse(fs.readFileSync(targetFile, 'utf8')) as WikiPage;
+}
+
 export function updatePage(
   pageId: string,
   updates: {

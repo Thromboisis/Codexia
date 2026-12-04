@@ -9,6 +9,8 @@ import React, {
 } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
 import Table from '@tiptap/extension-table';
 import TableRow from '@tiptap/extension-table-row';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -17,6 +19,7 @@ import Underline from '@tiptap/extension-underline';
 import Highlight from '@tiptap/extension-highlight';
 import Color from '@tiptap/extension-color';
 import TextStyle from '@tiptap/extension-text-style';
+import * as Y from 'yjs';
 import {
   AlignCenter,
   AlignJustify,
@@ -70,6 +73,13 @@ import {
 } from './tiptapExtensions';
 import { requestAiInlineRewrite } from '../../lib/geminiClient';
 import {
+  CodexiaDocProvider,
+  sanitizeCollaboratorColor,
+  sanitizeCollaboratorName,
+  type CollaboratorIdentity,
+} from '../../lib/collabClient';
+import { fetchLocalPage, getSessionToken } from '../../lib/storageService';
+import {
   detectRequestedHeaderColor,
   getBacklinks,
   markdownToRichHtml,
@@ -85,6 +95,7 @@ import {
 export interface WikiEditorHandle {
   insertRichHtmlAtCursor: (html: string) => void;
   insertRichHtmlAtEnd: (html: string) => void;
+  replaceAllContent: (html: string) => void;
   focusEditor: () => void;
 }
 
@@ -92,6 +103,7 @@ interface WikiEditorProps {
   page: WikiPage;
   allPages: WikiPage[];
   activeStyleSet: PageStyleSet;
+  collaborator: CollaboratorIdentity;
   useFullWikiContext: boolean;
   aiModel?: string;
   onContentChange: (html: string) => void;
@@ -99,6 +111,22 @@ interface WikiEditorProps {
   onQuickCreateLinkedPage: (title: string) => Promise<WikiPage | null>;
   onSnapshotBeforeRewrite: (summary: string) => void;
   onOpenStyleManager: () => void;
+}
+
+function renderRemoteCursor(user: { name?: string; color?: string }): HTMLElement {
+  const safeColor = sanitizeCollaboratorColor(user?.color || '#1a73e8');
+  const safeName = sanitizeCollaboratorName(user?.name || 'Author');
+
+  const cursor = document.createElement('span');
+  cursor.classList.add('collaboration-cursor__caret');
+  cursor.style.borderColor = safeColor;
+
+  const label = document.createElement('div');
+  label.classList.add('collaboration-cursor__label');
+  label.style.backgroundColor = safeColor;
+  label.appendChild(document.createTextNode(safeName));
+  cursor.appendChild(label);
+  return cursor;
 }
 
 interface FloatingPos {
@@ -228,6 +256,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     page,
     allPages,
     activeStyleSet,
+    collaborator,
     useFullWikiContext,
     aiModel,
     onContentChange,
@@ -240,12 +269,27 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
   const ribbonRef = useRef<HTMLDivElement>(null);
-  const lastPageIdRef = useRef<string>(page.id);
-  const lastAppliedHtmlRef = useRef<string>(page.contentHtml);
+  const initialHtmlRef = useRef<string>(page.contentHtml);
   const lastCursorPosRef = useRef<{ from: number; to: number } | null>(null);
   const openInlineAskRef = useRef<(ed?: NonNullable<ReturnType<typeof useEditor>>) => void>(() => {});
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
+
+  const isSeedingRef = useRef(false);
+  const localEditPendingRef = useRef(false);
+  const seedHandlerRef = useRef<(shouldSeed: boolean) => void>(() => {});
+
+  const ydoc = useMemo(() => new Y.Doc(), [page.id]);
+  const collabProvider = useMemo(
+    () =>
+      new CodexiaDocProvider({
+        pageId: page.id,
+        ydoc,
+        getToken: getSessionToken,
+        onSeedDecision: (shouldSeed) => seedHandlerRef.current(shouldSeed),
+      }),
+    [page.id, ydoc]
+  );
 
   const [inTable, setInTable] = useState(false);
   const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
@@ -368,7 +412,19 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
+        history: false,
         heading: { levels: [1, 2, 3, 4] },
+      }),
+      Collaboration.configure({
+        document: ydoc,
+      }),
+      CollaborationCursor.configure({
+        provider: collabProvider,
+        user: {
+          name: collaborator.name,
+          color: collaborator.color,
+        },
+        render: renderRemoteCursor,
       }),
       Underline,
       SubscriptExtension,
@@ -393,15 +449,15 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         placeholder: 'Write lore here… Type "/" for Ask AI & blocks, or "[[" to link any wiki page.',
       }),
     ],
-    content: page.contentHtml || '<p></p>',
     onUpdate: ({ editor: ed }) => {
-      const html = ed.getHTML();
-      lastAppliedHtmlRef.current = html;
       lastCursorPosRef.current = {
         from: ed.state.selection.from,
         to: ed.state.selection.to,
       };
-      onContentChangeRef.current(html);
+      if (localEditPendingRef.current) {
+        localEditPendingRef.current = false;
+        onContentChangeRef.current(ed.getHTML());
+      }
       detectTriggers(ed);
     },
     onSelectionUpdate: ({ editor: ed }) => {
@@ -535,28 +591,66 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     [getRelativeCoords]
   );
 
-  // Sync editor content when switching pages or when cloud update arrives from another device
+  // Connect Yjs collaboration provider and coordinate single-leader seeding from disk HTML
   useEffect(() => {
     if (!editor) return;
-    const switchedPage = lastPageIdRef.current !== page.id;
-    const remoteChanged = page.contentHtml !== lastAppliedHtmlRef.current;
+    let cancelled = false;
 
-    if (switchedPage) {
-      lastPageIdRef.current = page.id;
-      lastAppliedHtmlRef.current = page.contentHtml;
-      lastCursorPosRef.current = null;
-      editor.commands.setContent(page.contentHtml || '<p></p>', false);
-      setTriggerMenu(null);
-      setSelectionBarPos(null);
-      setInlinePromptOpen(false);
-      setDiffPreview(null);
-      setInTable(false);
-      setOpenRibbonMenu(null);
-    } else if (remoteChanged && !editor.isFocused) {
-      lastAppliedHtmlRef.current = page.contentHtml;
-      editor.commands.setContent(page.contentHtml || '<p></p>', false);
-    }
-  }, [editor, page.id, page.contentHtml]);
+    seedHandlerRef.current = (shouldSeed: boolean) => {
+      if (!shouldSeed) return;
+      const runSeed = async () => {
+        let html = initialHtmlRef.current || '';
+        try {
+          const fresh = await fetchLocalPage(page.id);
+          if (fresh && typeof fresh.contentHtml === 'string') {
+            html = fresh.contentHtml;
+          }
+        } catch {
+          // Fall back to cached page HTML if offline
+        }
+        if (cancelled || editor.isDestroyed) return;
+        const fragment = ydoc.getXmlFragment('default');
+        if (fragment.length === 0) {
+          const trimmed = html.trim();
+          const hasRealContent = trimmed.length > 0 && trimmed !== '<p></p>';
+          if (hasRealContent) {
+            isSeedingRef.current = true;
+            try {
+              editor.commands.setContent(trimmed, false);
+            } finally {
+              isSeedingRef.current = false;
+            }
+          }
+          collabProvider.notifySeedComplete();
+        }
+      };
+      void runSeed();
+    };
+
+    const trackLocalEdits = (_update: Uint8Array, origin: unknown) => {
+      if (origin !== collabProvider && !isSeedingRef.current) {
+        localEditPendingRef.current = true;
+      }
+    };
+
+    ydoc.on('update', trackLocalEdits);
+    collabProvider.start();
+
+    return () => {
+      cancelled = true;
+      ydoc.off('update', trackLocalEdits);
+      collabProvider.stop();
+    };
+  }, [editor, page.id, ydoc, collabProvider]);
+
+  // Broadcast live collaborator display name & cursor color updates
+  useEffect(() => {
+    if (!editor) return;
+    editor.commands.updateUser({
+      name: collaborator.name,
+      color: collaborator.color,
+    });
+  }, [editor, collaborator.name, collaborator.color]);
 
   // Close open ribbon dropdowns on outside click or Escape
   useEffect(() => {
@@ -594,6 +688,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       insertRichHtmlAtEnd: (html: string) => {
         if (!editor) return;
         editor.chain().focus('end').insertContent(html).run();
+      },
+      replaceAllContent: (html: string) => {
+        if (!editor) return;
+        editor.commands.setContent(html || '<p></p>', true);
       },
       focusEditor: () => {
         editor?.commands.focus();

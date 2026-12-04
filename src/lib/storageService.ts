@@ -16,6 +16,10 @@ export function setSessionToken(token: string): void {
   sessionToken = token;
 }
 
+export function getSessionToken(): string {
+  return sessionToken;
+}
+
 export function clearSessionToken(): void {
   sessionToken = '';
 }
@@ -103,6 +107,13 @@ export async function createLocalPage(params: {
       plainText: extractPlainText(cleanHtml),
       linkedPageIds: extractLinkedPageIds(cleanHtml),
     }),
+  });
+  return res.page;
+}
+
+export async function fetchLocalPage(pageId: string): Promise<WikiPage> {
+  const res = await apiRequest<{ page: WikiPage }>(`/api/pages/${encodeURIComponent(pageId)}`, {
+    method: 'GET',
   });
   return res.page;
 }

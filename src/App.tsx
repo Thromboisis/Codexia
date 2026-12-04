@@ -15,6 +15,7 @@ import {
   deleteLocalPageTree,
   fetchLocalRevisions,
   fetchServerConfig,
+  getSessionToken,
   loadLocalWorkspace,
   loginWithPassword,
   reorderLocalPages,
@@ -23,6 +24,14 @@ import {
   updateLocalWorkspaceStyles,
   type LoadedWorkspacePayload,
 } from './lib/storageService';
+import {
+  CodexiaWorkspaceSocket,
+  getCollaboratorIdentity,
+  saveCollaboratorIdentity,
+  type CollaboratorIdentity,
+  type CollaboratorPresence,
+  type WorkspaceSocketEvent,
+} from './lib/collabClient';
 import {
   extractLinkedPageIds,
   extractPlainText,
@@ -42,6 +51,7 @@ import {
   SettingsModal,
 } from './components/HistoryAndSettingsModals';
 import { StyleSetModal } from './components/StyleSetModal';
+import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
@@ -176,7 +186,13 @@ export default function App() {
   const [previewStyleSet, setPreviewStyleSet] = useState<PageStyleSet | null>(null);
 
   const [titleDraft, setTitleDraft] = useState('');
+  const [collaborator, setCollaborator] = useState<CollaboratorIdentity>(getCollaboratorIdentity);
+  const [onlineUsers, setOnlineUsers] = useState<CollaboratorPresence[]>([]);
   const editorRef = useRef<WikiEditorHandle>(null);
+  const titleInputFocusedRef = useRef(false);
+  const activePageIdRef = useRef<string | null>(null);
+  activePageIdRef.current = activePageId;
+  const workspaceSocketRef = useRef<CodexiaWorkspaceSocket | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const titleTimerRef = useRef<number | null>(null);
 
@@ -445,6 +461,133 @@ export default function App() {
     return () => window.removeEventListener('focus', onFocus);
   }, [bootState, hasActiveProject, projectKey, hydrateWorkspace]);
 
+  // Real-time workspace & collaborator presence WebSocket sync
+  useEffect(() => {
+    if (bootState !== 'ready' || !hasActiveProject) {
+      setOnlineUsers([]);
+      return;
+    }
+
+    const handleWorkspaceEvent = (event: WorkspaceSocketEvent) => {
+      if (event.type === 'presence') {
+        setOnlineUsers(Array.isArray(event.users) ? event.users : []);
+        return;
+      }
+
+      if (event.type === 'page:created' && event.page) {
+        setPages((prev) =>
+          prev.some((p) => p.id === event.page.id) ? prev : [...prev, event.page]
+        );
+        return;
+      }
+
+      if (event.type === 'page:meta-updated' && event.page) {
+        const meta = event.page;
+        setPages((prev) =>
+          prev.map((p) =>
+            p.id === meta.id
+              ? {
+                  ...p,
+                  title: meta.title !== undefined ? meta.title : p.title,
+                  icon: meta.icon !== undefined ? meta.icon : p.icon,
+                  styleSetId: meta.styleSetId,
+                  plainText: meta.plainText !== undefined ? meta.plainText : p.plainText,
+                  linkedPageIds:
+                    meta.linkedPageIds !== undefined ? meta.linkedPageIds : p.linkedPageIds,
+                  updatedAt: meta.updatedAt || p.updatedAt,
+                }
+              : p
+          )
+        );
+        if (
+          meta.id === activePageIdRef.current &&
+          meta.title !== undefined &&
+          !titleInputFocusedRef.current
+        ) {
+          setTitleDraft(meta.title);
+        }
+        return;
+      }
+
+      if (event.type === 'pages:reordered' && Array.isArray(event.moves)) {
+        const moveMap = new Map(event.moves.map((m) => [m.pageId, m]));
+        setPages((prev) =>
+          prev.map((p) => {
+            const mv = moveMap.get(p.id);
+            return mv ? { ...p, parentId: mv.parentId, order: mv.order } : p;
+          })
+        );
+        return;
+      }
+
+      if (event.type === 'pages:deleted' && Array.isArray(event.ids)) {
+        const deletedSet = new Set(event.ids);
+        setPages((prev) => {
+          const remaining = prev.filter((p) => !deletedSet.has(p.id));
+          if (activePageIdRef.current && deletedSet.has(activePageIdRef.current)) {
+            const fallbackId = remaining[0]?.id || null;
+            if (fallbackId) {
+              navigateToPage(fallbackId);
+            } else {
+              resetNavHistory(null);
+            }
+          }
+          return remaining;
+        });
+        return;
+      }
+
+      if (
+        (event.type === 'styles:updated' || event.type === 'workspace:meta-updated') &&
+        event.profile
+      ) {
+        setProfile(event.profile);
+        return;
+      }
+
+      if (event.type === 'project:switched') {
+        void hydrateWorkspace();
+      }
+    };
+
+    const socket = new CodexiaWorkspaceSocket({
+      getToken: getSessionToken,
+      initialUser: collaborator,
+      initialPageId: activePageIdRef.current,
+      onEvent: handleWorkspaceEvent,
+    });
+    workspaceSocketRef.current = socket;
+
+    return () => {
+      if (workspaceSocketRef.current === socket) {
+        workspaceSocketRef.current = null;
+      }
+      socket.destroy();
+    };
+    // Intentionally reconnect only when workspace session/project changes; presence updates stream via updatePresence()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bootState, hasActiveProject, projectKey, hydrateWorkspace, navigateToPage, resetNavHistory]);
+
+  // Stream live activePageId & collaborator identity updates over the workspace socket
+  useEffect(() => {
+    workspaceSocketRef.current?.updatePresence({
+      user: collaborator,
+      activePageId,
+    });
+  }, [collaborator, activePageId]);
+
+  const handleUpdateCollaboratorIdentity = useCallback(
+    (next: { name: string; color: string }) => {
+      const saved = saveCollaboratorIdentity({
+        id: collaborator.id,
+        name: next.name,
+        color: next.color,
+      });
+      setCollaborator(saved);
+    },
+    [collaborator.id]
+  );
+
   // Fetch revision history from disk whenever active page changes
   useEffect(() => {
     if (bootState !== 'ready' || !activePageId) {
@@ -487,7 +630,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    setTitleDraft(activePage?.title || '');
+    if (!titleInputFocusedRef.current) {
+      setTitleDraft(activePage?.title || '');
+    }
     setEmojiPickerOpen(false);
   }, [activePage?.id, activePage?.title]);
 
@@ -539,7 +684,7 @@ export default function App() {
           order: nextOrder,
           contentHtml,
         });
-        setPages((prev) => [...prev, created]);
+        setPages((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
         navigateToPage(created.id);
         return created;
       } catch (err) {
@@ -739,6 +884,8 @@ export default function App() {
         )
       );
       setTitleDraft(rev.title);
+      // Push restored HTML through TipTap/Yjs so every connected collaborator receives it live
+      editorRef.current?.replaceAllContent(cleanHtml);
 
       void updateLocalPageContent(activePage.id, {
         title: rev.title,
@@ -1005,6 +1152,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <CollaboratorPresenceBar
+              currentUser={collaborator}
+              onlineUsers={onlineUsers}
+              activePageId={activePageId}
+              pages={pages}
+              onUpdateIdentity={handleUpdateCollaboratorIdentity}
+              onNavigatePage={navigateToPage}
+            />
+
             <button
               type="button"
               onClick={() => setHistoryModalOpen(true)}
@@ -1076,6 +1232,12 @@ export default function App() {
                       <input
                         type="text"
                         value={titleDraft}
+                        onFocus={() => {
+                          titleInputFocusedRef.current = true;
+                        }}
+                        onBlur={() => {
+                          titleInputFocusedRef.current = false;
+                        }}
                         onChange={(e) => handleTitleChange(e.target.value)}
                         placeholder="Untitled Page"
                         className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
@@ -1103,10 +1265,12 @@ export default function App() {
                 </div>
 
                 <WikiEditor
+                  key={activePage.id}
                   ref={editorRef}
                   page={activePage}
                   allPages={pages}
                   activeStyleSet={effectivePageStyleSet}
+                  collaborator={collaborator}
                   useFullWikiContext={useFullWikiContext}
                   aiModel={
                     (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
@@ -1165,6 +1329,10 @@ export default function App() {
         onInsertIntoCurrentPage={(richHtml) => {
           handleSaveSnapshot('Before inserting AI draft');
           editorRef.current?.insertRichHtmlAtCursor(richHtml);
+        }}
+        onReplaceCurrentPage={(richHtml) => {
+          handleSaveSnapshot('Before replacing page with AI Co-Writer draft');
+          editorRef.current?.replaceAllContent(richHtml);
         }}
         onCreatePageFromAi={async ({ title, icon, parentId, contentHtml }) => {
           await handleCreatePage(parentId, 'page', { title, icon, contentHtml });

@@ -31,6 +31,7 @@ import {
   deleteServerCustomTheme,
   deployExampleProject,
   getActiveDataDir,
+  getPage,
   getServerCustomThemes,
   getServerDefaultTheme,
   isDataDirLockedByEnv,
@@ -46,6 +47,7 @@ import {
   updateWorkspaceName,
   updateWorkspaceStyles,
 } from './server/localStore';
+import { createCollabServer } from './server/collabServer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -210,6 +212,14 @@ export async function startCodexiaServer(
   const getProjectKey = (dir: string | null): string =>
     dir ? crypto.createHash('sha256').update(dir).digest('hex').slice(0, 12) : '';
 
+  const collabServer = createCollabServer({
+    isPasswordProtected,
+    verifySessionToken,
+    isExternalAccessAllowed: () => currentAllowExternal,
+    isLoopbackAddress,
+    getProjectKey: () => getProjectKey(getActiveDataDir()),
+  });
+
   // Public non-secret config endpoint (auto-checks .env for live updates)
   app.get('/api/config', (req, res) => {
     reloadEnvFileIfChanged();
@@ -279,6 +289,7 @@ export async function startCodexiaServer(
     try {
       const { workspaceName } = req.body as { workspaceName?: string };
       const profile = updateWorkspaceName(String(workspaceName || ''));
+      collabServer.broadcastWorkspaceEvent({ type: 'workspace:meta-updated', profile });
       res.json({ profile });
     } catch (err) {
       res.status(400).json({
@@ -304,6 +315,7 @@ export async function startCodexiaServer(
         styleSets: body.styleSets,
         defaultStyleSetId: body.defaultStyleSetId,
       });
+      collabServer.broadcastWorkspaceEvent({ type: 'styles:updated', profile });
       res.json({ profile });
     } catch (err) {
       res.status(400).json({
@@ -336,10 +348,26 @@ export async function startCodexiaServer(
         plainText: String(body.plainText || ''),
         linkedPageIds: Array.isArray(body.linkedPageIds) ? body.linkedPageIds : [],
       });
+      collabServer.broadcastWorkspaceEvent({ type: 'page:created', page });
       res.status(201).json({ page });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to create page.',
+      });
+    }
+  });
+
+  app.get('/api/pages/:pageId', requireAppAuth, (req, res) => {
+    try {
+      const page = getPage(req.params.pageId);
+      if (!page) {
+        res.status(404).json({ error: 'Page not found.' });
+        return;
+      }
+      res.json({ page });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to load page.',
       });
     }
   });
@@ -356,6 +384,18 @@ export async function startCodexiaServer(
         styleSetId?: string | null;
       };
       const page = updatePage(pageId, body);
+      collabServer.broadcastWorkspaceEvent({
+        type: 'page:meta-updated',
+        page: {
+          id: page.id,
+          title: page.title,
+          icon: page.icon,
+          styleSetId: page.styleSetId,
+          plainText: page.plainText,
+          linkedPageIds: page.linkedPageIds,
+          updatedAt: page.updatedAt,
+        },
+      });
       res.json({ page });
     } catch (err) {
       res.status(400).json({
@@ -374,6 +414,7 @@ export async function startCodexiaServer(
         return;
       }
       reorderPages(moves);
+      collabServer.broadcastWorkspaceEvent({ type: 'pages:reordered', moves });
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({
@@ -390,6 +431,8 @@ export async function startCodexiaServer(
         ? descendantIds
         : [pageId];
       deletePages(allIds);
+      collabServer.evictPages(allIds);
+      collabServer.broadcastWorkspaceEvent({ type: 'pages:deleted', ids: allIds });
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({
@@ -485,6 +528,7 @@ export async function startCodexiaServer(
       '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.',
       '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
       '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
+      '- When the author asks you to reformat, restructure, or apply heading styles across the currently open page, output ONLY the complete updated page content in clean Markdown (with no conversational intro or outro) so they can apply it directly with "Replace Current Page".',
       '- Keep prose evocative, crisp, and concrete.',
     ];
 
@@ -804,21 +848,25 @@ export async function startCodexiaServer(
 
   const changeFolder = (targetDir: string, copyExistingData = true) => {
     setProjectFolder({ targetDir, copyExistingData });
+    collabServer.resetAllRooms();
     return getStatus();
   };
 
   const createProjectHandle = (targetDir: string, workspaceName?: string) => {
     createNewProject({ targetDir, workspaceName });
+    collabServer.resetAllRooms();
     return getStatus();
   };
 
   const openProjectHandle = (targetDir: string) => {
     openExistingProject(targetDir);
+    collabServer.resetAllRooms();
     return getStatus();
   };
 
   const deployExampleHandle = (targetDir?: string) => {
     deployExampleProject(targetDir);
+    collabServer.resetAllRooms();
     return getStatus();
   };
 
@@ -844,6 +892,7 @@ export async function startCodexiaServer(
 
   const closeCurrentHttpServer = (): Promise<void> =>
     new Promise((resolve) => {
+      collabServer.closeAllConnections();
       if (!activeHttpServer) {
         resolve();
         return;
@@ -867,6 +916,10 @@ export async function startCodexiaServer(
         console.log(`Codexia local server listening on http://${hostToBind}:${boundPort}`);
         console.log(`Project folder: ${getActiveDataDir() || '(none selected yet)'}`);
         resolve(boundPort);
+      });
+
+      httpServer.on('upgrade', (req, socket, head) => {
+        collabServer.handleUpgrade(req, socket, head);
       });
 
       httpServer.once('error', (err: NodeJS.ErrnoException) => {
@@ -906,6 +959,7 @@ export async function startCodexiaServer(
       return activeBoundPort;
     },
     close: () => {
+      collabServer.shutdown();
       void closeCurrentHttpServer();
     },
     getStatus,

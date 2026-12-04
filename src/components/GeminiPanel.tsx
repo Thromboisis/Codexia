@@ -5,6 +5,7 @@ import {
   BookOpenCheck,
   Check,
   Cpu,
+  FileCheck2,
   FilePlus2,
   Loader2,
   RefreshCw,
@@ -45,6 +46,7 @@ interface GeminiPanelProps {
   lookupMode: AiLookupMode;
   onChangeLookupMode: (mode: AiLookupMode) => void;
   onInsertIntoCurrentPage: (richHtml: string) => void;
+  onReplaceCurrentPage: (richHtml: string) => void;
   onNavigatePage: (pageId: string) => void;
   onCreatePageFromAi: (params: {
     title: string;
@@ -80,6 +82,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   lookupMode,
   onChangeLookupMode,
   onInsertIntoCurrentPage,
+  onReplaceCurrentPage,
   onNavigatePage,
   onCreatePageFromAi,
 }) => {
@@ -97,6 +100,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   const [loadingStage, setLoadingStage] = useState('Reviewing summarized lore index…');
   const [error, setError] = useState<string | null>(null);
   const [insertedId, setInsertedId] = useState<string | null>(null);
+  const [confirmReplaceMsgId, setConfirmReplaceMsgId] = useState<string | null>(null);
+  const [replacedId, setReplacedId] = useState<string | null>(null);
 
   // Checked page IDs per pending lookup message ID
   const [selectedLookupIds, setSelectedLookupIds] = useState<Record<string, string[]>>({});
@@ -299,7 +304,18 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setTimeout(() => setInsertedId((curr) => (curr === msg.id ? null : curr)), 2000);
   };
 
+  const handleConfirmReplacePage = (msg: ChatMessage) => {
+    if (!currentPage) return;
+    const color = detectRequestedHeaderColor(msg.content);
+    const html = markdownToRichHtml(msg.content, allPages, color);
+    onReplaceCurrentPage(html);
+    setConfirmReplaceMsgId(null);
+    setReplacedId(msg.id);
+    setTimeout(() => setReplacedId((curr) => (curr === msg.id ? null : curr)), 2200);
+  };
+
   const openCreatePageForm = (msg: ChatMessage) => {
+    setConfirmReplaceMsgId(null);
     setCreatingForMsgId(msg.id);
     setNewPageTitle(extractSuggestedTitleFromMarkdown(msg.content));
     setNewPageIcon('📜');
@@ -363,6 +379,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                   setSelectedLookupIds({});
                   setError(null);
                   setCreatingForMsgId(null);
+                  setConfirmReplaceMsgId(null);
                 }}
                 className="p-2 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors min-h-[38px] min-w-[38px] flex items-center justify-center"
                 title="Clear conversation"
@@ -725,6 +742,29 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
 
                         <button
                           type="button"
+                          onClick={() => {
+                            setCreatingForMsgId(null);
+                            setConfirmReplaceMsgId((curr) => (curr === msg.id ? null : msg.id));
+                          }}
+                          disabled={!currentPage}
+                          title="Replace the entire current page with this response (saves a revision backup first)"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-amber-500 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
+                        >
+                          {replacedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Replaced Page</span>
+                            </>
+                          ) : (
+                            <>
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              <span>Replace Current Page</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => openCreatePageForm(msg)}
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a73e8]/10 dark:bg-[#1a73e8]/20 hover:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 text-[11px] font-semibold transition-colors min-h-[34px]"
                         >
@@ -732,6 +772,34 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                           <span>Create as New Wiki Page</span>
                         </button>
                       </div>
+
+                      {confirmReplaceMsgId === msg.id && currentPage && (
+                        <div className="mt-3 p-3 rounded-lg border border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/25 space-y-2.5">
+                          <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                            Replace all content in{' '}
+                            <strong className="font-semibold">“{currentPage.title}”</strong> with
+                            this response? A revision backup will be saved in History automatically
+                            first.
+                          </p>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReplaceMsgId(null)}
+                              className="px-3 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-md"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmReplacePage(msg)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-md"
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5" />
+                              <span>Replace Page</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {creatingForMsgId === msg.id && (
                         <div className="mt-3 p-3 rounded-lg border border-[#1a73e8]/40 bg-slate-50 dark:bg-[#161b22] space-y-2.5">
