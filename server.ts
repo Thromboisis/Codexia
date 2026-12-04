@@ -5,6 +5,7 @@ import type http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import type { CustomThemeDefinition, ThemeId } from './src/types/wiki';
+import { DEFAULT_STYLE_SET_ID, getAllStyleSets } from './src/lib/pageStyleUtils';
 import {
   formatAiError,
   generateAiCompletion,
@@ -147,6 +148,8 @@ export interface CodexiaServerStatus {
   bindHost: string;
   defaultTheme: ThemeId;
   customThemes: CustomThemeDefinition[];
+  defaultStyleSetId: string;
+  styleSets: Array<{ id: string; name: string; builtIn: boolean }>;
   ai: ReturnType<typeof getActiveAiInfo>;
 }
 
@@ -165,6 +168,7 @@ export interface CodexiaServerHandle {
     status: CodexiaServerStatus;
   };
   deleteCustomTheme: (themeId: string) => CodexiaServerStatus;
+  setDefaultPageStyle: (styleSetId: string) => CodexiaServerStatus;
   setDefaultAiModel: (model: string) => CodexiaServerStatus;
   setAllowExternalAccess: (allow: boolean) => Promise<CodexiaServerStatus>;
 }
@@ -232,6 +236,10 @@ export async function startCodexiaServer(
     const protectedMode = isPasswordProtected();
     const authenticated = !protectedMode || verifySessionToken(extractBearerToken(req));
     const activeDir = getActiveDataDir();
+    const defaultStyleSetId =
+      authenticated && activeDir
+        ? loadWorkspace().profile?.defaultStyleSetId || DEFAULT_STYLE_SET_ID
+        : undefined;
     res.json({
       passwordProtected: protectedMode,
       authenticated,
@@ -240,6 +248,7 @@ export async function startCodexiaServer(
       desktopManaged: true,
       defaultTheme: getServerDefaultTheme(),
       customThemes: getServerCustomThemes(),
+      defaultStyleSetId,
       dataDir: '',
       dataDirLocked: true,
       envFilePath: '',
@@ -919,6 +928,14 @@ export async function startCodexiaServer(
   const getStatus = (): CodexiaServerStatus => {
     const envStatus = reloadEnvFileIfChanged();
     const loaded = loadWorkspace();
+    const allStyles = getAllStyleSets(loaded.hasActiveProject ? loaded.profile : null);
+    const configuredDefault = loaded.hasActiveProject
+      ? loaded.profile?.defaultStyleSetId
+      : undefined;
+    const defaultStyleSetId =
+      configuredDefault && allStyles.some((s) => s.id === configuredDefault)
+        ? configuredDefault
+        : DEFAULT_STYLE_SET_ID;
     return {
       hasActiveProject: loaded.hasActiveProject,
       projectName: loaded.profile?.workspaceName || '',
@@ -932,6 +949,12 @@ export async function startCodexiaServer(
       bindHost: currentBindHost,
       defaultTheme: getServerDefaultTheme(),
       customThemes: getServerCustomThemes(),
+      defaultStyleSetId,
+      styleSets: allStyles.map((s) => ({
+        id: s.id,
+        name: s.name,
+        builtIn: Boolean(s.builtIn),
+      })),
       ai: getActiveAiInfo(),
     };
   };
@@ -977,6 +1000,21 @@ export async function startCodexiaServer(
 
   const deleteCustomThemeHandle = (themeId: string) => {
     deleteServerCustomTheme(themeId);
+    return getStatus();
+  };
+
+  const updateDefaultPageStyleHandle = (styleSetId: string) => {
+    const loaded = loadWorkspace();
+    if (!loaded.hasActiveProject) {
+      throw new Error('Open or create a Codexia project first before setting its default page style.');
+    }
+    const available = getAllStyleSets(loaded.profile);
+    const chosen = available.find((s) => s.id === String(styleSetId || '').trim());
+    if (!chosen) {
+      throw new Error('Selected page style was not found in the active project.');
+    }
+    const profile = updateWorkspaceStyles({ defaultStyleSetId: chosen.id });
+    collabServer.broadcastWorkspaceEvent({ type: 'styles:updated', profile });
     return getStatus();
   };
 
@@ -1066,6 +1104,7 @@ export async function startCodexiaServer(
     setDefaultTheme: updateDefaultThemeHandle,
     saveCustomTheme: saveCustomThemeHandle,
     deleteCustomTheme: deleteCustomThemeHandle,
+    setDefaultPageStyle: updateDefaultPageStyleHandle,
     setDefaultAiModel: updateDefaultAiModelHandle,
     setAllowExternalAccess: setAllowExternalAccessHandle,
   };

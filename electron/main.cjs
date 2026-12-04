@@ -1017,6 +1017,26 @@ app.whenReady().then(async () => {
     }
   });
 
+  ipcMain.handle('codexia-admin:set-default-page-style', async (_event, styleSetId) => {
+    try {
+      if (typeof styleSetId !== 'string' || !styleSetId.trim()) {
+        return {
+          ok: false,
+          error: 'Please choose a valid page style.',
+          payload: buildPanelPayload(),
+        };
+      }
+      serverHandle?.setDefaultPageStyle(styleSetId.trim());
+      return { ok: true, payload: buildPanelPayload() };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update default project page style.',
+        payload: buildPanelPayload(),
+      };
+    }
+  });
+
   ipcMain.handle('codexia-admin:set-default-ai-model', async (_event, modelId) => {
     if (typeof modelId === 'string') {
       serverHandle?.setDefaultAiModel(modelId.trim());

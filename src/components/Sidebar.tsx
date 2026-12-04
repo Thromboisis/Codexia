@@ -27,6 +27,11 @@ interface SidebarProps {
   pages: WikiPage[];
   activePageId: string | null;
   mobileOpen: boolean;
+  desktopWidth: number;
+  isResizing?: boolean;
+  onStartResizeDesktop: (e: React.PointerEvent) => void;
+  onAdjustDesktopWidth: (delta: number) => void;
+  onResetDesktopWidth: () => void;
   onCloseMobile: () => void;
   onSelectPage: (pageId: string) => void;
   onCreatePage: (parentId: string, kind: PageKind) => void;
@@ -43,6 +48,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pages,
   activePageId,
   mobileOpen,
+  desktopWidth,
+  isResizing = false,
+  onStartResizeDesktop,
+  onAdjustDesktopWidth,
+  onResetDesktopWidth,
   onCloseMobile,
   onSelectPage,
   onCreatePage,
@@ -419,7 +429,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      <aside className="hidden lg:block w-[272px] shrink-0 h-full">{sidebarContent}</aside>
+      <aside
+        style={{ width: `${desktopWidth}px` }}
+        className="hidden lg:block relative shrink-0 h-full"
+      >
+        {sidebarContent}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize navigation sidebar width"
+          aria-valuemin={210}
+          aria-valuemax={520}
+          aria-valuenow={desktopWidth}
+          tabIndex={0}
+          onPointerDown={onStartResizeDesktop}
+          onDoubleClick={onResetDesktopWidth}
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 40 : 16;
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              onAdjustDesktopWidth(step);
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              onAdjustDesktopWidth(-step);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              onResetDesktopWidth();
+            }
+          }}
+          title="Drag to resize · Double-click to reset"
+          className="hidden lg:flex group absolute top-0 bottom-0 -right-1 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-center focus:outline-none"
+        >
+          <div
+            className={`w-[2px] h-full transition-colors ${
+              isResizing
+                ? 'bg-[var(--cx-accent)]'
+                : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
+            }`}
+          />
+          <div
+            className={`absolute top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
+              isResizing
+                ? 'bg-[var(--cx-accent)] opacity-100'
+                : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+            }`}
+          />
+        </div>
+      </aside>
 
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">

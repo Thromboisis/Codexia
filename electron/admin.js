@@ -177,6 +177,48 @@
 
       setProjectActionButtonsDisabled(Boolean(st.dataDirLocked));
 
+      const pageStyleSelect = $('defaultPageStyleSelect');
+      if (pageStyleSelect) {
+        const styleSets = Array.isArray(st.styleSets) ? st.styleSets : [];
+        const builtInStyles = styleSets.filter((s) => s.builtIn);
+        const customStyles = styleSets.filter((s) => !s.builtIn);
+        pageStyleSelect.textContent = '';
+
+        if (builtInStyles.length > 0) {
+          const builtInGroup = document.createElement('optgroup');
+          builtInGroup.label = 'Built-in Page Styles';
+          for (const s of builtInStyles) {
+            const opt = document.createElement('option');
+            opt.value = s.id;
+            opt.textContent = s.name;
+            builtInGroup.appendChild(opt);
+          }
+          pageStyleSelect.appendChild(builtInGroup);
+        }
+
+        if (customStyles.length > 0) {
+          const customGroup = document.createElement('optgroup');
+          customGroup.label = 'Custom Project Styles';
+          for (const s of customStyles) {
+            const opt = document.createElement('option');
+            opt.value = s.id;
+            opt.textContent = `${s.name} (Custom)`;
+            customGroup.appendChild(opt);
+          }
+          pageStyleSelect.appendChild(customGroup);
+        }
+
+        if (styleSets.length === 0) {
+          const fallbackOpt = document.createElement('option');
+          fallbackOpt.value = 'dark-chronicle';
+          fallbackOpt.textContent = 'Dark Chronicle';
+          pageStyleSelect.appendChild(fallbackOpt);
+        }
+
+        pageStyleSelect.disabled = !hasProject;
+        pageStyleSelect.value = st.defaultStyleSetId || 'dark-chronicle';
+      }
+
       const lockBadge = $('accessLockBadge');
       if (!st.allowExternalAccess) {
         lockBadge.textContent = 'Localhost Only';
@@ -604,6 +646,42 @@
     }
   });
 
+  $('defaultPageStyleSelect').addEventListener('change', async (e) => {
+    const selectEl = e.target;
+    const styleSetId = selectEl.value;
+    const selectedLabel =
+      selectEl.options && selectEl.selectedIndex >= 0
+        ? selectEl.options[selectEl.selectedIndex].textContent
+        : styleSetId;
+    selectEl.disabled = true;
+    try {
+      const res = await api.setDefaultPageStyle(styleSetId);
+      if (res?.payload) renderPayload(res.payload);
+      if (res?.ok) {
+        showNotice(
+          $('folderNotice'),
+          `Default page style for this project set to "${selectedLabel}".`,
+          true
+        );
+      } else {
+        showNotice(
+          $('folderNotice'),
+          res?.error || 'Could not update default page style for this project.',
+          false
+        );
+      }
+    } catch (err) {
+      showNotice(
+        $('folderNotice'),
+        err instanceof Error ? err.message : 'Unable to update default page style.',
+        false
+      );
+      await refreshStatus();
+    } finally {
+      selectEl.disabled = !Boolean(lastPayload?.status?.hasActiveProject && lastPayload?.status?.dataDir);
+    }
+  });
+
   $('defaultThemeSelect').addEventListener('change', async (e) => {
     const theme = e.target.value;
     const payload = await api.setDefaultTheme(theme);
@@ -749,6 +827,10 @@
   });
 
   api.onRefresh(() => {
+    void refreshStatus();
+  });
+
+  window.addEventListener('focus', () => {
     void refreshStatus();
   });
 

@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('codexiaAdmin', {
   setDefaultTheme: (theme) => ipcRenderer.invoke('codexia-admin:set-default-theme', theme),
   saveCustomTheme: (themeInput) => ipcRenderer.invoke('codexia-admin:save-custom-theme', themeInput),
   deleteCustomTheme: (themeId) => ipcRenderer.invoke('codexia-admin:delete-custom-theme', themeId),
+  setDefaultPageStyle: (styleSetId) =>
+    ipcRenderer.invoke('codexia-admin:set-default-page-style', styleSetId),
   setDefaultAiModel: (model) => ipcRenderer.invoke('codexia-admin:set-default-ai-model', model),
   updatePrefs: (partial) => ipcRenderer.invoke('codexia-admin:update-prefs', partial),
   checkUpdates: () => ipcRenderer.invoke('codexia-admin:check-updates'),

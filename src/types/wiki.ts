@@ -332,6 +332,7 @@ export interface ServerConfigInfo {
   desktopManaged: boolean;
   defaultTheme: ThemeId;
   customThemes?: CustomThemeDefinition[];
+  defaultStyleSetId?: string;
   dataDir: string;
   dataDirLocked: boolean;
   envFilePath?: string;

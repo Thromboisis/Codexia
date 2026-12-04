@@ -49,6 +49,11 @@ import type {
 
 interface GeminiPanelProps {
   open: boolean;
+  desktopWidth: number;
+  isResizing?: boolean;
+  onStartResizeDesktop: (e: React.PointerEvent) => void;
+  onAdjustDesktopWidth: (delta: number) => void;
+  onResetDesktopWidth: () => void;
   onClose: () => void;
   currentPage: WikiPage | null;
   allPages: WikiPage[];
@@ -85,6 +90,11 @@ function formatCharEstimate(chars: number): string {
 
 export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   open,
+  desktopWidth,
+  isResizing = false,
+  onStartResizeDesktop,
+  onAdjustDesktopWidth,
+  onResetDesktopWidth,
   onClose,
   currentPage,
   allPages,
@@ -537,7 +547,52 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     <>
       <div className="fixed inset-0 bg-slate-950/45 z-40 xl:hidden" onClick={onClose} />
 
-      <aside className="fixed right-0 top-0 bottom-0 z-50 w-[92vw] max-w-[420px] xl:static xl:z-auto xl:w-[390px] shrink-0 h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none">
+      <aside
+        style={{ '--ai-panel-width': `${desktopWidth}px` } as React.CSSProperties}
+        className="fixed right-0 top-0 bottom-0 z-50 w-[92vw] max-w-[420px] xl:relative xl:z-auto xl:w-[var(--ai-panel-width)] xl:max-w-none shrink-0 h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none"
+      >
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize AI Co-Writer panel width"
+          aria-valuemin={300}
+          aria-valuemax={680}
+          aria-valuenow={desktopWidth}
+          tabIndex={0}
+          onPointerDown={onStartResizeDesktop}
+          onDoubleClick={onResetDesktopWidth}
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 40 : 16;
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              onAdjustDesktopWidth(step);
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              onAdjustDesktopWidth(-step);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              onResetDesktopWidth();
+            }
+          }}
+          title="Drag to resize · Double-click to reset"
+          className="hidden xl:flex group absolute top-0 bottom-0 -left-1 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-center focus:outline-none"
+        >
+          <div
+            className={`w-[2px] h-full transition-colors ${
+              isResizing
+                ? 'bg-[var(--cx-accent)]'
+                : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
+            }`}
+          />
+          <div
+            className={`absolute top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
+              isResizing
+                ? 'bg-[var(--cx-accent)] opacity-100'
+                : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+            }`}
+          />
+        </div>
+
         {/* Header */}
         <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">

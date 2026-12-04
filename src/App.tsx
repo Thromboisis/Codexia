@@ -82,6 +82,32 @@ const THEME_STORAGE_KEY = 'codexia_theme_v2';
 const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
+const LEFT_SIDEBAR_WIDTH_KEY = 'codexia_left_sidebar_width_v1';
+const RIGHT_PANEL_WIDTH_KEY = 'codexia_right_panel_width_v1';
+
+const DEFAULT_LEFT_SIDEBAR_WIDTH = 272;
+const MIN_LEFT_SIDEBAR_WIDTH = 210;
+const MAX_LEFT_SIDEBAR_WIDTH = 520;
+
+const DEFAULT_RIGHT_PANEL_WIDTH = 390;
+const MIN_RIGHT_PANEL_WIDTH = 300;
+const MAX_RIGHT_PANEL_WIDTH = 680;
+
+const MIN_CENTER_EDITOR_WIDTH = 360;
+
+function readSavedPanelWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return Math.round(Math.max(min, Math.min(max, parsed)));
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return fallback;
+}
 
 function getCachedUserTheme(): ThemeId | null {
   try {
@@ -177,6 +203,26 @@ export default function App() {
   const [sidebarDesktopOpen, setSidebarDesktopOpen] = useState(true);
   const [sidebarMobileOpen, setSidebarMobileOpen] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() =>
+    readSavedPanelWidth(
+      LEFT_SIDEBAR_WIDTH_KEY,
+      DEFAULT_LEFT_SIDEBAR_WIDTH,
+      MIN_LEFT_SIDEBAR_WIDTH,
+      MAX_LEFT_SIDEBAR_WIDTH
+    )
+  );
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() =>
+    readSavedPanelWidth(
+      RIGHT_PANEL_WIDTH_KEY,
+      DEFAULT_RIGHT_PANEL_WIDTH,
+      MIN_RIGHT_PANEL_WIDTH,
+      MAX_RIGHT_PANEL_WIDTH
+    )
+  );
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
   const [useFullWikiContext, setUseFullWikiContext] = useState(true);
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
@@ -197,6 +243,177 @@ export default function App() {
   const workspaceSocketRef = useRef<CodexiaWorkspaceSocket | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const titleTimerRef = useRef<number | null>(null);
+  const dragStateRef = useRef<{
+    side: 'left' | 'right';
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
+  const clampLeftWidth = useCallback(
+    (candidate: number, winWidth: number, rightOpen: boolean, currRight: number) => {
+      const rightDocked = rightOpen && winWidth >= 1280 ? currRight : 0;
+      const dynamicMax = Math.max(
+        MIN_LEFT_SIDEBAR_WIDTH,
+        Math.min(MAX_LEFT_SIDEBAR_WIDTH, winWidth - rightDocked - MIN_CENTER_EDITOR_WIDTH)
+      );
+      return Math.round(Math.max(MIN_LEFT_SIDEBAR_WIDTH, Math.min(dynamicMax, candidate)));
+    },
+    []
+  );
+
+  const clampRightWidth = useCallback(
+    (candidate: number, winWidth: number, leftOpen: boolean, currLeft: number) => {
+      const leftDocked = leftOpen && winWidth >= 1024 ? currLeft : 0;
+      const dynamicMax = Math.max(
+        MIN_RIGHT_PANEL_WIDTH,
+        Math.min(MAX_RIGHT_PANEL_WIDTH, winWidth - leftDocked - MIN_CENTER_EDITOR_WIDTH)
+      );
+      return Math.round(Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(dynamicMax, candidate)));
+    },
+    []
+  );
+
+  const effectiveLeftSidebarWidth = useMemo(
+    () => clampLeftWidth(leftSidebarWidth, viewportWidth, aiPanelOpen, rightPanelWidth),
+    [clampLeftWidth, leftSidebarWidth, viewportWidth, aiPanelOpen, rightPanelWidth]
+  );
+
+  const effectiveRightPanelWidth = useMemo(
+    () =>
+      clampRightWidth(
+        rightPanelWidth,
+        viewportWidth,
+        sidebarDesktopOpen,
+        effectiveLeftSidebarWidth
+      ),
+    [clampRightWidth, rightPanelWidth, viewportWidth, sidebarDesktopOpen, effectiveLeftSidebarWidth]
+  );
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LEFT_SIDEBAR_WIDTH_KEY, String(leftSidebarWidth));
+    } catch {
+      // ignore
+    }
+  }, [leftSidebarWidth]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
+    } catch {
+      // ignore
+    }
+  }, [rightPanelWidth]);
+
+  useEffect(() => {
+    if (!resizingSide) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const winW = window.innerWidth;
+      if (drag.side === 'left') {
+        const next = clampLeftWidth(
+          drag.startWidth + (e.clientX - drag.startX),
+          winW,
+          aiPanelOpen,
+          rightPanelWidth
+        );
+        setLeftSidebarWidth(next);
+      } else {
+        const next = clampRightWidth(
+          drag.startWidth - (e.clientX - drag.startX),
+          winW,
+          sidebarDesktopOpen,
+          leftSidebarWidth
+        );
+        setRightPanelWidth(next);
+      }
+    };
+
+    const stopResize = () => {
+      dragStateRef.current = null;
+      setResizingSide(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', stopResize);
+    window.addEventListener('pointercancel', stopResize);
+    window.addEventListener('blur', stopResize);
+
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopResize);
+      window.removeEventListener('pointercancel', stopResize);
+      window.removeEventListener('blur', stopResize);
+    };
+  }, [
+    resizingSide,
+    aiPanelOpen,
+    sidebarDesktopOpen,
+    leftSidebarWidth,
+    rightPanelWidth,
+    clampLeftWidth,
+    clampRightWidth,
+  ]);
+
+  const handleStartResizeLeft = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragStateRef.current = {
+        side: 'left',
+        startX: e.clientX,
+        startWidth: effectiveLeftSidebarWidth,
+      };
+      setResizingSide('left');
+    },
+    [effectiveLeftSidebarWidth]
+  );
+
+  const handleStartResizeRight = useCallback(
+    (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragStateRef.current = {
+        side: 'right',
+        startX: e.clientX,
+        startWidth: effectiveRightPanelWidth,
+      };
+      setResizingSide('right');
+    },
+    [effectiveRightPanelWidth]
+  );
+
+  const handleAdjustLeftWidth = useCallback(
+    (delta: number) => {
+      setLeftSidebarWidth((prev) =>
+        clampLeftWidth(prev + delta, window.innerWidth, aiPanelOpen, rightPanelWidth)
+      );
+    },
+    [clampLeftWidth, aiPanelOpen, rightPanelWidth]
+  );
+
+  const handleAdjustRightWidth = useCallback(
+    (delta: number) => {
+      setRightPanelWidth((prev) =>
+        clampRightWidth(prev + delta, window.innerWidth, sidebarDesktopOpen, leftSidebarWidth)
+      );
+    },
+    [clampRightWidth, sidebarDesktopOpen, leftSidebarWidth]
+  );
 
   // Sync built-in or custom theme CSS vars and Tailwind v4 `.dark` class on <html>
   useEffect(() => {
@@ -436,7 +653,7 @@ export default function App() {
     };
   }, [hydrateWorkspace]);
 
-  // Auto-sync if user switches project or updates themes/models from the Desktop Control Panel
+  // Auto-sync if user switches project or updates themes/page styles/models from the Desktop Control Panel
   useEffect(() => {
     if (bootState !== 'ready') return;
     const onFocus = () => {
@@ -447,6 +664,14 @@ export default function App() {
           if (Array.isArray(cfg.customThemes)) setServerCustomThemes(cfg.customThemes);
           if (typeof cfg.defaultTheme === 'string' && cfg.defaultTheme.trim()) {
             setServerDefaultTheme(cfg.defaultTheme.trim());
+          }
+          if (typeof cfg.defaultStyleSetId === 'string' && cfg.defaultStyleSetId.trim()) {
+            const nextDefaultStyleId = cfg.defaultStyleSetId.trim();
+            setProfile((prev) =>
+              prev && prev.defaultStyleSetId !== nextDefaultStyleId
+                ? { ...prev, defaultStyleSetId: nextDefaultStyleId }
+                : prev
+            );
           }
           if (
             cfg.hasActiveProject !== hasActiveProject ||
@@ -1099,6 +1324,11 @@ export default function App() {
           pages={pages}
           activePageId={activePageId}
           mobileOpen={sidebarMobileOpen}
+          desktopWidth={effectiveLeftSidebarWidth}
+          isResizing={resizingSide === 'left'}
+          onStartResizeDesktop={handleStartResizeLeft}
+          onAdjustDesktopWidth={handleAdjustLeftWidth}
+          onResetDesktopWidth={() => setLeftSidebarWidth(DEFAULT_LEFT_SIDEBAR_WIDTH)}
           onCloseMobile={() => setSidebarMobileOpen(false)}
           onSelectPage={navigateToPage}
           onCreatePage={(parentId, kind) => {
@@ -1361,6 +1591,11 @@ export default function App() {
 
       <GeminiPanel
         open={aiPanelOpen}
+        desktopWidth={effectiveRightPanelWidth}
+        isResizing={resizingSide === 'right'}
+        onStartResizeDesktop={handleStartResizeRight}
+        onAdjustDesktopWidth={handleAdjustRightWidth}
+        onResetDesktopWidth={() => setRightPanelWidth(DEFAULT_RIGHT_PANEL_WIDTH)}
         onClose={() => setAiPanelOpen(false)}
         currentPage={activePage}
         allPages={pages}
