@@ -650,6 +650,7 @@ export async function startCodexiaServer(
       reloadEnvFileIfChanged();
       const {
         selectedText,
+        surroundingContext,
         instruction,
         currentPageId,
         currentPageTitle,
@@ -657,6 +658,7 @@ export async function startCodexiaServer(
         model: requestedModel,
       } = req.body as {
         selectedText?: string;
+        surroundingContext?: string;
         instruction?: string;
         currentPageId?: string | null;
         currentPageTitle?: string;
@@ -664,10 +666,10 @@ export async function startCodexiaServer(
         model?: string;
       };
 
-      if (!selectedText || !selectedText.trim()) {
-        res.status(400).json({ error: 'Selected text is required.' });
-        return;
-      }
+      const trimmedSelection = typeof selectedText === 'string' ? selectedText.trim() : '';
+      const trimmedSurrounding =
+        typeof surroundingContext === 'string' ? surroundingContext.trim().slice(0, 2000) : '';
+
       if (!instruction || !instruction.trim()) {
         res.status(400).json({ error: 'An instruction is required.' });
         return;
@@ -681,7 +683,7 @@ export async function startCodexiaServer(
       const { dataDir, pages } = loaded;
       const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
       const retrieval = buildLocalContextualWikiContext({
-        query: `${instruction} ${selectedText.slice(0, 600)}`,
+        query: `${instruction} ${(trimmedSelection || trimmedSurrounding).slice(0, 600)}`,
         currentPageId,
         allPages: pages,
         loreIndex,
@@ -690,17 +692,30 @@ export async function startCodexiaServer(
         maxContextChars: 11000,
       });
 
+      const isDraftAtCursor = trimmedSelection.length === 0;
       const systemInstruction = [
         'You are an inline editorial co-writer for a worldbuilding wiki.',
-        'Transform, expand, or restructure the selected excerpt according to the author instruction.',
+        isDraftAtCursor
+          ? 'Draft new wiki content to be inserted directly at the author cursor position according to the author instruction.'
+          : 'Transform, expand, or restructure the selected excerpt according to the author instruction.',
         'CRITICAL OUTPUT RULES:',
-        '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
+        isDraftAtCursor
+          ? '- Output ONLY the finished Markdown content to insert at the cursor. Do NOT include conversational filler, greetings, or explanations before or after the content.'
+          : '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
         '- If the user asks for a table (e.g., comparison table, blue-header table, stat table), output a clean GitHub-Flavored Markdown table with clear headers.',
         '- Preserve consistency with the provided relevant wiki articles and use [[Page Title]] links when referencing existing pages.',
         retrieval.contextBlock ? `\n${retrieval.contextBlock}` : '',
       ].join('\n');
 
-      const prompt = `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${selectedText.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
+      const prompt = isDraftAtCursor
+        ? [
+            `Target page: "${currentPageTitle || 'Untitled Page'}"`,
+            trimmedSurrounding
+              ? `Text immediately surrounding the cursor:\n"""\n${trimmedSurrounding}\n"""`
+              : 'Cursor is placed in the page body where new content will be inserted.',
+            `Author instruction: ${instruction.slice(0, 2000)}`,
+          ].join('\n\n')
+        : `Selected excerpt from "${currentPageTitle || 'Untitled Page'}":\n"""\n${trimmedSelection.slice(0, 12000)}\n"""\n\nAuthor instruction: ${instruction.slice(0, 2000)}`;
 
       const rewrittenMarkdown = await generateAiCompletion({
         systemInstruction,

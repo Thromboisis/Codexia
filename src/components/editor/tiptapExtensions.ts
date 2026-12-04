@@ -1,7 +1,185 @@
-import { Node, mergeAttributes } from '@tiptap/core';
+import { Extension, Mark, Node, mergeAttributes } from '@tiptap/core';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import type { Editor } from '@tiptap/react';
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    fontFamily: {
+      setFontFamily: (fontFamily: string) => ReturnType;
+      unsetFontFamily: () => ReturnType;
+    };
+    fontSize: {
+      setFontSize: (fontSize: string) => ReturnType;
+      unsetFontSize: () => ReturnType;
+    };
+    subscript: {
+      setSubscript: () => ReturnType;
+      toggleSubscript: () => ReturnType;
+      unsetSubscript: () => ReturnType;
+    };
+    superscript: {
+      setSuperscript: () => ReturnType;
+      toggleSuperscript: () => ReturnType;
+      unsetSuperscript: () => ReturnType;
+    };
+  }
+}
+
+/**
+ * Font Family attribute on TipTap TextStyle mark.
+ */
+export const FontFamilyExtension = Extension.create({
+  name: 'fontFamily',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['textStyle'],
+        attributes: {
+          fontFamily: {
+            default: null,
+            parseHTML: (element) =>
+              element.style.fontFamily?.replace(/['"]+/g, '').trim() || null,
+            renderHTML: (attributes) => {
+              if (!attributes.fontFamily) return {};
+              return { style: `font-family: ${attributes.fontFamily}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      setFontFamily:
+        (fontFamily: string) =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontFamily }).run(),
+      unsetFontFamily:
+        () =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontFamily: null }).removeEmptyTextStyle().run(),
+    };
+  },
+});
+
+/**
+ * Font Size attribute on TipTap TextStyle mark.
+ */
+export const FontSizeExtension = Extension.create({
+  name: 'fontSize',
+
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['textStyle'],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (element) => element.style.fontSize || null,
+            renderHTML: (attributes) => {
+              if (!attributes.fontSize) return {};
+              return { style: `font-size: ${attributes.fontSize}` };
+            },
+          },
+        },
+      },
+    ];
+  },
+
+  addCommands() {
+    return {
+      setFontSize:
+        (fontSize: string) =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontSize }).run(),
+      unsetFontSize:
+        () =>
+        ({ chain }) =>
+          chain().setMark('textStyle', { fontSize: null }).removeEmptyTextStyle().run(),
+    };
+  },
+});
+
+/**
+ * Subscript (`<sub>`) inline mark, mutually exclusive with superscript.
+ */
+export const SubscriptExtension = Mark.create({
+  name: 'subscript',
+  excludes: 'superscript',
+
+  parseHTML() {
+    return [{ tag: 'sub' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['sub', mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setSubscript:
+        () =>
+        ({ commands }) =>
+          commands.setMark(this.name),
+      toggleSubscript:
+        () =>
+        ({ commands }) =>
+          commands.toggleMark(this.name),
+      unsetSubscript:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      'Mod-,': () => this.editor.commands.toggleSubscript(),
+    };
+  },
+});
+
+/**
+ * Superscript (`<sup>`) inline mark, mutually exclusive with subscript.
+ */
+export const SuperscriptExtension = Mark.create({
+  name: 'superscript',
+  excludes: 'subscript',
+
+  parseHTML() {
+    return [{ tag: 'sup' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['sup', mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addCommands() {
+    return {
+      setSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.setMark(this.name),
+      toggleSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.toggleMark(this.name),
+      unsetSuperscript:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      'Mod-.': () => this.editor.commands.toggleSuperscript(),
+    };
+  },
+});
 
 /**
  * Callout Box block node (clean 1px hairline border + soft surface fill).

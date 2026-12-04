@@ -707,17 +707,18 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
                           type="button"
                           onClick={() => handleInsertMessage(msg)}
                           disabled={!currentPage}
+                          title="Insert into the current page at your cursor position"
                           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#161b22] hover:border-[#1a73e8] text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors disabled:opacity-40 min-h-[34px]"
                         >
                           {insertedId === msg.id ? (
                             <>
                               <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span>Inserted</span>
+                              <span>Inserted at Cursor</span>
                             </>
                           ) : (
                             <>
                               <ArrowDownToLine className="w-3.5 h-3.5" />
-                              <span>Insert into Current Page</span>
+                              <span>Insert at Cursor</span>
                             </>
                           )}
                         </button>

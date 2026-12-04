@@ -19,6 +19,7 @@ import Color from '@tiptap/extension-color';
 import TextStyle from '@tiptap/extension-text-style';
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowDown,
@@ -27,11 +28,13 @@ import {
   ArrowUp,
   Bold,
   Check,
+  ChevronDown,
   Code,
   Columns3,
   Heading1,
   Heading2,
   Heading3,
+  Highlighter,
   Italic,
   Link2,
   List,
@@ -45,6 +48,8 @@ import {
   Sparkles,
   Split,
   Strikethrough,
+  Subscript as SubscriptIcon,
+  Superscript as SuperscriptIcon,
   Table as TableIcon,
   Trash2,
   Underline as UnderlineIcon,
@@ -53,9 +58,13 @@ import {
 import {
   applyTableHeaderColor,
   CalloutExtension,
+  FontFamilyExtension,
+  FontSizeExtension,
   getActiveTableHeaderColor,
   StyledTableCell,
   StyledTableHeader,
+  SubscriptExtension,
+  SuperscriptExtension,
   WikiLinkExtension,
 } from './tiptapExtensions';
 import { requestAiInlineRewrite } from '../../lib/geminiClient';
@@ -71,6 +80,7 @@ import {
 } from '../../types/wiki';
 
 export interface WikiEditorHandle {
+  insertRichHtmlAtCursor: (html: string) => void;
   insertRichHtmlAtEnd: (html: string) => void;
   focusEditor: () => void;
 }
@@ -115,6 +125,99 @@ const QUICK_AI_PROMPTS = [
   'Convert into structured bullet points',
 ];
 
+const QUICK_AI_CURSOR_PROMPTS = [
+  'Draft a lore section continuing this page',
+  'Create a blue-header comparison table',
+  'Write a callout box with a local rumor or secret',
+  'Add a bulleted timeline of key events',
+];
+
+type RibbonMenuKey = 'style' | 'font' | 'size' | 'color' | 'highlight' | null;
+
+type StylePresetId =
+  | 'normal'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'h4'
+  | 'quote'
+  | 'callout'
+  | 'code';
+
+const STYLE_PRESETS: Array<{
+  id: StylePresetId;
+  label: string;
+  previewClass: string;
+}> = [
+  { id: 'normal', label: 'Normal', previewClass: 'text-xs font-normal' },
+  { id: 'h1', label: 'Heading 1', previewClass: 'font-display text-lg font-semibold' },
+  { id: 'h2', label: 'Heading 2', previewClass: 'font-display text-base font-semibold' },
+  { id: 'h3', label: 'Heading 3', previewClass: 'text-sm font-semibold' },
+  { id: 'h4', label: 'Heading 4', previewClass: 'text-[11px] font-bold uppercase tracking-wider' },
+  { id: 'quote', label: 'Quote', previewClass: 'text-xs italic opacity-80 border-l-2 border-[var(--cx-accent)] pl-2' },
+  { id: 'callout', label: 'Callout Box', previewClass: 'text-xs font-medium px-1.5 py-0.5 rounded border cx-border cx-surface' },
+  { id: 'code', label: 'Code Block', previewClass: 'font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-100' },
+];
+
+const FONT_FAMILY_OPTIONS: Array<{ label: string; value: string; cssFamily?: string }> = [
+  { label: 'Default', value: '' },
+  { label: 'Sans Serif', value: 'Plus Jakarta Sans, sans-serif', cssFamily: '"Plus Jakarta Sans", sans-serif' },
+  { label: 'Editorial Serif', value: 'Fraunces, Georgia, serif', cssFamily: '"Fraunces", Georgia, serif' },
+  { label: 'Classic Serif', value: 'Georgia, Cambria, Times New Roman, serif', cssFamily: 'Georgia, Cambria, serif' },
+  { label: 'Book Antiqua', value: 'Palatino Linotype, Book Antiqua, Palatino, serif', cssFamily: '"Palatino Linotype", Palatino, serif' },
+  { label: 'Humanist Sans', value: 'Trebuchet MS, Segoe UI, sans-serif', cssFamily: '"Trebuchet MS", sans-serif' },
+  { label: 'Monospace', value: 'JetBrains Mono, ui-monospace, monospace', cssFamily: '"JetBrains Mono", monospace' },
+];
+
+const FONT_SIZE_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: 'Auto', value: '' },
+  { label: '10', value: '10px' },
+  { label: '12', value: '12px' },
+  { label: '14', value: '14px' },
+  { label: '16', value: '16px' },
+  { label: '18', value: '18px' },
+  { label: '20', value: '20px' },
+  { label: '24', value: '24px' },
+  { label: '28', value: '28px' },
+  { label: '32', value: '32px' },
+  { label: '36', value: '36px' },
+  { label: '48', value: '48px' },
+];
+
+const TEXT_COLOR_SWATCHES = [
+  { label: 'Ink Black', value: '#0f172a' },
+  { label: 'Slate', value: '#475569' },
+  { label: 'Silver', value: '#94a3b8' },
+  { label: 'Pure White', value: '#ffffff' },
+  { label: 'Crimson', value: '#dc2626' },
+  { label: 'Coral', value: '#f87171' },
+  { label: 'Amber', value: '#d97706' },
+  { label: 'Gold', value: '#facc15' },
+  { label: 'Emerald', value: '#059669' },
+  { label: 'Mint', value: '#34d399' },
+  { label: 'Teal', value: '#0d9488' },
+  { label: 'Sky', value: '#38bdf8' },
+  { label: 'Royal Blue', value: '#1a73e8' },
+  { label: 'Indigo', value: '#6366f1' },
+  { label: 'Purple', value: '#9333ea' },
+  { label: 'Rose', value: '#e11d48' },
+];
+
+const HIGHLIGHT_COLOR_SWATCHES = [
+  { label: 'Sun Yellow', value: '#fef08a' },
+  { label: 'Mint', value: '#bbf7d0' },
+  { label: 'Sky Blue', value: '#bae6fd' },
+  { label: 'Soft Rose', value: '#fecdd3' },
+  { label: 'Lavender', value: '#e9d5ff' },
+  { label: 'Warm Peach', value: '#fed7aa' },
+  { label: 'Gold Tint (Dark-friendly)', value: 'rgba(234, 179, 8, 0.32)' },
+  { label: 'Emerald Tint (Dark-friendly)', value: 'rgba(16, 185, 129, 0.30)' },
+  { label: 'Blue Tint (Dark-friendly)', value: 'rgba(59, 130, 246, 0.32)' },
+  { label: 'Rose Tint (Dark-friendly)', value: 'rgba(244, 63, 94, 0.30)' },
+  { label: 'Violet Tint (Dark-friendly)', value: 'rgba(168, 85, 247, 0.32)' },
+  { label: 'Slate Tint', value: 'rgba(148, 163, 184, 0.32)' },
+];
+
 export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function WikiEditor(
   {
     page,
@@ -129,23 +232,29 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   ref
 ) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const ribbonRef = useRef<HTMLDivElement>(null);
   const lastPageIdRef = useRef<string>(page.id);
   const lastAppliedHtmlRef = useRef<string>(page.contentHtml);
+  const lastCursorPosRef = useRef<{ from: number; to: number } | null>(null);
+  const openInlineAskRef = useRef<(ed?: NonNullable<ReturnType<typeof useEditor>>) => void>(() => {});
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
 
   const [inTable, setInTable] = useState(false);
   const [activeHeaderBg, setActiveHeaderBg] = useState('#1a73e8');
+  const [openRibbonMenu, setOpenRibbonMenu] = useState<RibbonMenuKey>(null);
   const [selectionBarPos, setSelectionBarPos] = useState<FloatingPos | null>(null);
   const [triggerMenu, setTriggerMenu] = useState<TriggerMenuState | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  // Inline "Ask Gemini" state
+  // Inline "Ask AI" state (supports both selected text rewrite and cursor-position drafting)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false);
   const [inlineSelectionRange, setInlineSelectionRange] = useState<{
     from: number;
     to: number;
     text: string;
+    surroundingContext: string;
+    mode: 'selection' | 'cursor';
   } | null>(null);
   const [inlineInstruction, setInlineInstruction] = useState('');
   const [inlineLoading, setInlineLoading] = useState(false);
@@ -154,6 +263,14 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   const slashCommands: SlashCommandItem[] = useMemo(
     () => [
+      {
+        id: 'ask-ai',
+        label: 'Ask AI',
+        description: 'Draft lore, tables, or sections right at your cursor',
+        keywords: 'ai ask gemini co-writer write draft generate prompt',
+        icon: <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />,
+        run: (ed) => openInlineAskRef.current(ed),
+      },
       {
         id: 'h1',
         label: 'Heading 1',
@@ -244,12 +361,16 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
+        heading: { levels: [1, 2, 3, 4] },
       }),
       Underline,
+      SubscriptExtension,
+      SuperscriptExtension,
       Highlight.configure({ multicolor: true }),
       TextStyle,
       Color,
+      FontFamilyExtension,
+      FontSizeExtension,
       TextAlign.configure({
         types: ['heading', 'paragraph', 'tableCell', 'tableHeader'],
       }),
@@ -262,17 +383,25 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       CalloutExtension,
       WikiLinkExtension,
       Placeholder.configure({
-        placeholder: 'Write lore here… Type "/" for blocks & tables, or "[[" to link any wiki page.',
+        placeholder: 'Write lore here… Type "/" for Ask AI & blocks, or "[[" to link any wiki page.',
       }),
     ],
     content: page.contentHtml || '<p></p>',
     onUpdate: ({ editor: ed }) => {
       const html = ed.getHTML();
       lastAppliedHtmlRef.current = html;
+      lastCursorPosRef.current = {
+        from: ed.state.selection.from,
+        to: ed.state.selection.to,
+      };
       onContentChangeRef.current(html);
       detectTriggers(ed);
     },
     onSelectionUpdate: ({ editor: ed }) => {
+      lastCursorPosRef.current = {
+        from: ed.state.selection.from,
+        to: ed.state.selection.to,
+      };
       updateContextualUi(ed);
       detectTriggers(ed);
     },
@@ -408,21 +537,53 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     if (switchedPage) {
       lastPageIdRef.current = page.id;
       lastAppliedHtmlRef.current = page.contentHtml;
+      lastCursorPosRef.current = null;
       editor.commands.setContent(page.contentHtml || '<p></p>', false);
       setTriggerMenu(null);
       setSelectionBarPos(null);
       setInlinePromptOpen(false);
       setDiffPreview(null);
       setInTable(false);
+      setOpenRibbonMenu(null);
     } else if (remoteChanged && !editor.isFocused) {
       lastAppliedHtmlRef.current = page.contentHtml;
       editor.commands.setContent(page.contentHtml || '<p></p>', false);
     }
   }, [editor, page.id, page.contentHtml]);
 
+  // Close open ribbon dropdowns on outside click or Escape
+  useEffect(() => {
+    if (!openRibbonMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (ribbonRef.current && !ribbonRef.current.contains(e.target as Node)) {
+        setOpenRibbonMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenRibbonMenu(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openRibbonMenu]);
+
   useImperativeHandle(
     ref,
     () => ({
+      insertRichHtmlAtCursor: (html: string) => {
+        if (!editor) return;
+        const saved = lastCursorPosRef.current;
+        if (saved) {
+          const maxPos = editor.state.doc.content.size;
+          const insertPos = Math.max(0, Math.min(saved.to, maxPos));
+          editor.chain().focus().setTextSelection(insertPos).insertContent(html).run();
+        } else {
+          editor.chain().focus('end').insertContent(html).run();
+        }
+      },
       insertRichHtmlAtEnd: (html: string) => {
         if (!editor) return;
         editor.chain().focus('end').insertContent(html).run();
@@ -550,17 +711,50 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     handleCreateAndInsertWikiLink,
   ]);
 
-  const openInlineAskGemini = () => {
-    if (!editor) return;
-    const { from, to } = editor.state.selection;
-    const selectedText = editor.state.doc.textBetween(from, to, '\n').trim();
-    if (!selectedText) return;
-    setInlineSelectionRange({ from, to, text: selectedText });
-    setInlinePromptOpen(true);
-    setInlineInstruction('');
-    setInlineError(null);
-    setDiffPreview(null);
-  };
+  const openInlineAskGemini = useCallback(
+    (edOverride?: NonNullable<ReturnType<typeof useEditor>>) => {
+      const ed = edOverride || editor;
+      if (!ed) return;
+      const docSize = ed.state.doc.content.size;
+      const currentSel = ed.state.selection;
+      const hasLiveSelection = !currentSel.empty;
+      const fallback = lastCursorPosRef.current;
+      const rawFrom =
+        hasLiveSelection || ed.isFocused
+          ? currentSel.from
+          : fallback
+            ? fallback.from
+            : docSize;
+      const rawTo =
+        hasLiveSelection || ed.isFocused
+          ? currentSel.to
+          : fallback
+            ? fallback.to
+            : docSize;
+      const from = Math.max(0, Math.min(rawFrom, docSize));
+      const to = Math.max(from, Math.min(rawTo, docSize));
+      const selectedText = from !== to ? ed.state.doc.textBetween(from, to, '\n').trim() : '';
+      const surroundingContext = ed.state.doc
+        .textBetween(Math.max(0, from - 600), Math.min(docSize, to + 200), '\n')
+        .trim();
+
+      setInlineSelectionRange({
+        from,
+        to,
+        text: selectedText,
+        surroundingContext,
+        mode: selectedText ? 'selection' : 'cursor',
+      });
+      setInlinePromptOpen(true);
+      setSelectionBarPos(null);
+      setTriggerMenu(null);
+      setInlineInstruction('');
+      setInlineError(null);
+      setDiffPreview(null);
+    },
+    [editor]
+  );
+  openInlineAskRef.current = openInlineAskGemini;
 
   const runInlineGemini = async (customPrompt?: string) => {
     const promptToRun = (customPrompt ?? inlineInstruction).trim();
@@ -570,6 +764,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     try {
       const result = await requestAiInlineRewrite({
         selectedText: inlineSelectionRange.text,
+        surroundingContext: inlineSelectionRange.surroundingContext,
         instruction: promptToRun,
         currentPage: page,
         useFullWikiContext,
@@ -596,12 +791,26 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const applyDiffReplace = () => {
     if (!editor || !diffPreview) return;
     onSnapshotBeforeRewrite(`Before AI rewrite: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const from = Math.max(0, Math.min(diffPreview.from, docSize));
+    const to = Math.max(from, Math.min(diffPreview.to, docSize));
     editor
       .chain()
       .focus()
-      .deleteRange({ from: diffPreview.from, to: diffPreview.to })
-      .insertContentAt(diffPreview.from, diffPreview.rewrittenHtml)
+      .deleteRange({ from, to })
+      .insertContentAt(from, diffPreview.rewrittenHtml)
       .run();
+    setDiffPreview(null);
+    setInlinePromptOpen(false);
+    setSelectionBarPos(null);
+  };
+
+  const applyDiffInsertAtCursor = () => {
+    if (!editor || !diffPreview) return;
+    onSnapshotBeforeRewrite(`Before AI draft: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const pos = Math.max(0, Math.min(diffPreview.from, docSize));
+    editor.chain().focus().setTextSelection(pos).insertContent(diffPreview.rewrittenHtml).run();
     setDiffPreview(null);
     setInlinePromptOpen(false);
     setSelectionBarPos(null);
@@ -610,10 +819,12 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const applyDiffInsertBelow = () => {
     if (!editor || !diffPreview) return;
     onSnapshotBeforeRewrite(`Before AI insert: ${diffPreview.instruction.slice(0, 60)}`);
+    const docSize = editor.state.doc.content.size;
+    const pos = Math.max(0, Math.min(diffPreview.to, docSize));
     editor
       .chain()
       .focus()
-      .setTextSelection(diffPreview.to)
+      .setTextSelection(pos)
       .insertContent(`<p></p>${diffPreview.rewrittenHtml}`)
       .run();
     setDiffPreview(null);
@@ -625,100 +836,617 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
   if (!editor) return null;
 
+  // Resolve active formatting indicators for the ribbon
+  const textStyleAttrs = editor.getAttributes('textStyle') as {
+    fontFamily?: string | null;
+    fontSize?: string | null;
+    color?: string | null;
+  };
+  const highlightAttrs = editor.getAttributes('highlight') as { color?: string | null };
+
+  const activeStyleId: StylePresetId = editor.isActive('heading', { level: 1 })
+    ? 'h1'
+    : editor.isActive('heading', { level: 2 })
+      ? 'h2'
+      : editor.isActive('heading', { level: 3 })
+        ? 'h3'
+        : editor.isActive('heading', { level: 4 })
+          ? 'h4'
+          : editor.isActive('callout')
+            ? 'callout'
+            : editor.isActive('blockquote')
+              ? 'quote'
+              : editor.isActive('codeBlock')
+                ? 'code'
+                : 'normal';
+
+  const activeStyleLabel =
+    STYLE_PRESETS.find((s) => s.id === activeStyleId)?.label || 'Normal';
+
+  const activeFontValue = (textStyleAttrs.fontFamily || '').trim();
+  const activeFontLabel =
+    FONT_FAMILY_OPTIONS.find(
+      (opt) =>
+        opt.value &&
+        activeFontValue.toLowerCase().includes(opt.value.split(',')[0].toLowerCase())
+    )?.label || 'Default';
+
+  const activeFontSize = (textStyleAttrs.fontSize || '').trim();
+  const activeFontSizeLabel = activeFontSize
+    ? activeFontSize.replace(/px$/i, '')
+    : 'Auto';
+
+  const activeTextColor = textStyleAttrs.color || '';
+  const activeHighlightColor = editor.isActive('highlight')
+    ? highlightAttrs.color || '#fef08a'
+    : '';
+
+  const applyStylePreset = (presetId: StylePresetId) => {
+    const chain = editor.chain().focus();
+    // Clear manual size/font overrides when applying a structural default style
+    chain.unsetFontSize().unsetFontFamily();
+
+    if (presetId === 'normal') {
+      if (editor.isActive('callout')) chain.lift('callout');
+      if (editor.isActive('blockquote')) chain.lift('blockquote');
+      chain.setParagraph().run();
+    } else if (presetId === 'h1') {
+      chain.setHeading({ level: 1 }).run();
+    } else if (presetId === 'h2') {
+      chain.setHeading({ level: 2 }).run();
+    } else if (presetId === 'h3') {
+      chain.setHeading({ level: 3 }).run();
+    } else if (presetId === 'h4') {
+      chain.setHeading({ level: 4 }).run();
+    } else if (presetId === 'quote') {
+      chain.toggleBlockquote().run();
+    } else if (presetId === 'callout') {
+      if (editor.isActive('callout')) {
+        chain.lift('callout').run();
+      } else {
+        chain.wrapIn('callout').run();
+      }
+    } else if (presetId === 'code') {
+      chain.toggleCodeBlock().run();
+    }
+    setOpenRibbonMenu(null);
+  };
+
+  const ribbonBtnClass = (active: boolean) =>
+    `inline-flex items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[30px] px-1.5 ${
+      active
+        ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
+        : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+    }`;
+
   return (
     <div ref={containerRef} className="relative codexia-editor">
-      {/* Persistent Quick Insert Strip (accessible on both desktop & mobile touch) */}
-      <div className="flex flex-wrap items-center gap-1 pb-3 mb-4 border-b border-slate-200 dark:border-slate-800/90 text-xs">
-        <button
-          type="button"
-          onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
-            editor.isActive('heading', { level: 2 })
-              ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-          }`}
-          title="Heading 2"
-        >
-          <Heading2 className="w-3.5 h-3.5" />
-          <span>Heading</span>
-        </button>
+      {/* Sticky Top Menu Ribbon (stays pinned at top of page while scrolling) */}
+      <div
+        ref={ribbonRef}
+        className="sticky top-0 z-20 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 mb-4 border-b cx-border cx-canvas space-y-1.5"
+      >
+        {/* Row 1: Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          {/* Style Defaults Dropdown (MS Word-like Normal, Heading 1-4, Quote, Callout, Code) */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'style' ? null : 'style'))}
+              className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] whitespace-nowrap"
+              title="Text style defaults (Normal, Heading 1–4, Quote, Callout, Code)"
+            >
+              <span className="truncate font-medium">{activeStyleLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() =>
-            editor
-              .chain()
-              .focus()
-              .insertContent({
-                type: 'callout',
-                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
-              })
-              .run()
-          }
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
-          title="Insert Callout Box"
-        >
-          <MessageSquareQuote className="w-3.5 h-3.5" />
-          <span>Callout</span>
-        </button>
+            {openRibbonMenu === 'style' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-52 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                  Style Defaults
+                </div>
+                {STYLE_PRESETS.map((preset) => {
+                  const isActive = activeStyleId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => applyStylePreset(preset.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)]'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span className={preset.previewClass}>{preset.label}</span>
+                      {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
-            applyTableHeaderColor(editor, '#1a73e8');
-            setInTable(true);
-            setActiveHeaderBg('#1a73e8');
-          }}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
-          title="Insert Styled Table"
-        >
-          <TableIcon className="w-3.5 h-3.5" />
-          <span>Table</span>
-        </button>
+          {/* Font Family Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'font' ? null : 'font'))}
+              className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] max-w-[132px] whitespace-nowrap"
+              title="Font family"
+            >
+              <span className="truncate">{activeFontLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => editor.chain().focus().toggleBulletList().run()}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
-            editor.isActive('bulletList')
-              ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-          }`}
-          title="Bullet List"
-        >
-          <List className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">List</span>
-        </button>
+            {openRibbonMenu === 'font' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-48 rounded-xl border cx-border cx-canvas shadow-xl p-1.5 space-y-0.5"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider cx-muted">
+                  Font Family
+                </div>
+                {FONT_FAMILY_OPTIONS.map((opt) => {
+                  const isActive = activeFontLabel === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        if (opt.value) {
+                          editor.chain().focus().setFontFamily(opt.value).run();
+                        } else {
+                          editor.chain().focus().unsetFontFamily().run();
+                        }
+                        setOpenRibbonMenu(null);
+                      }}
+                      style={opt.cssFamily ? { fontFamily: opt.cssFamily } : undefined}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {isActive && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-        <button
-          type="button"
-          onClick={() => editor.chain().focus().setHorizontalRule().run()}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
-          title="Insert Divider"
-        >
-          <Minus className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Divider</span>
-        </button>
+          {/* Font Size Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'size' ? null : 'size'))}
+              className="inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[58px] whitespace-nowrap font-mono tabular-nums"
+              title="Font size"
+            >
+              <span>{activeFontSizeLabel}</span>
+              <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => editor.chain().focus().insertContent('[[').run()}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium text-[#1a73e8] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors whitespace-nowrap shrink-0 min-h-[36px]"
-          title="Insert Internal Wiki Link"
-        >
-          <Link2 className="w-3.5 h-3.5" />
-          <span>Link Page</span>
-        </button>
+            {openRibbonMenu === 'size' && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute left-0 top-full mt-1 z-40 w-28 max-h-64 overflow-y-auto rounded-xl border cx-border cx-canvas shadow-xl p-1 space-y-0.5"
+              >
+                {FONT_SIZE_OPTIONS.map((opt) => {
+                  const isActive =
+                    (!opt.value && !activeFontSize) || opt.value === activeFontSize;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        if (opt.value) {
+                          editor.chain().focus().setFontSize(opt.value).run();
+                        } else {
+                          editor.chain().focus().unsetFontSize().run();
+                        }
+                        setOpenRibbonMenu(null);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-xs font-mono tabular-nums transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cx-accent)]/12 text-[var(--cx-accent)] font-semibold'
+                          : 'cx-heading hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <span>{opt.value ? `${opt.label} px` : 'Auto'}</span>
+                      {isActive && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-        <span className="ml-auto hidden lg:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
-          Type <code className="font-mono">/</code> for blocks · <code className="font-mono">[[</code> to link
-        </span>
-      </div>
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
 
-      {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
-      {inTable && (
-        <div className="sticky top-2 z-20 mb-4 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-md shadow-sm px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          {/* Bold, Italic, Underline, Strikethrough, Subscript, Superscript */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleBold().run()}
+            className={ribbonBtnClass(editor.isActive('bold'))}
+            title="Bold (Ctrl+B)"
+            aria-label="Bold"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleItalic().run()}
+            className={ribbonBtnClass(editor.isActive('italic'))}
+            title="Italic (Ctrl+I)"
+            aria-label="Italic"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleUnderline().run()}
+            className={ribbonBtnClass(editor.isActive('underline'))}
+            title="Underline (Ctrl+U)"
+            aria-label="Underline"
+          >
+            <UnderlineIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleStrike().run()}
+            className={ribbonBtnClass(editor.isActive('strike'))}
+            title="Strikethrough"
+            aria-label="Strikethrough"
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleSubscript().run()}
+            className={ribbonBtnClass(editor.isActive('subscript'))}
+            title="Subscript (Ctrl+,)"
+            aria-label="Subscript"
+          >
+            <SubscriptIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleSuperscript().run()}
+            className={ribbonBtnClass(editor.isActive('superscript'))}
+            title="Superscript (Ctrl+.)"
+            aria-label="Superscript"
+          >
+            <SuperscriptIcon className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Font Color Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'color' ? null : 'color'))}
+              className={`inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+                openRibbonMenu === 'color' || Boolean(activeTextColor)
+                  ? 'bg-[var(--cx-accent)]/12 cx-heading'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Font color"
+              aria-label="Font color"
+            >
+              <span className="text-[12px] font-bold leading-none">A</span>
+              <span
+                className="w-3.5 h-[3px] rounded-full mt-0.5 border border-black/15"
+                style={{ backgroundColor: activeTextColor || 'var(--cx-heading)' }}
+              />
+            </button>
+
+            {openRibbonMenu === 'color' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-56 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold cx-heading">Font Color</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetColor().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className="text-[11px] font-medium text-[var(--cx-link)] hover:underline"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="grid grid-cols-8 gap-1.5">
+                  {TEXT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.value}
+                      type="button"
+                      onClick={() => {
+                        editor.chain().focus().setColor(swatch.value).run();
+                        setOpenRibbonMenu(null);
+                      }}
+                      title={swatch.label}
+                      aria-label={`Set font color to ${swatch.label}`}
+                      className={`w-5 h-5 rounded-md border border-black/20 dark:border-white/20 transition-transform hover:scale-110 ${
+                        activeTextColor.toLowerCase() === swatch.value.toLowerCase()
+                          ? 'ring-2 ring-[var(--cx-accent)] ring-offset-1'
+                          : ''
+                      }`}
+                      style={{ backgroundColor: swatch.value }}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
+                  <span>Custom color</span>
+                  <input
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(activeTextColor) ? activeTextColor : '#1a73e8'}
+                    onChange={(e) => editor.chain().focus().setColor(e.target.value).run()}
+                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* Highlight Color Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpenRibbonMenu((m) => (m === 'highlight' ? null : 'highlight'))}
+              className={`inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+                openRibbonMenu === 'highlight' || Boolean(activeHighlightColor)
+                  ? 'bg-[var(--cx-accent)]/12 cx-heading'
+                  : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Highlight color"
+              aria-label="Highlight color"
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span
+                className="w-3.5 h-[3px] rounded-full mt-0.5 border border-black/15"
+                style={{ backgroundColor: activeHighlightColor || '#fef08a' }}
+              />
+            </button>
+
+            {openRibbonMenu === 'highlight' && (
+              <div
+                onMouseDown={(e) => {
+                  if ((e.target as HTMLElement).tagName !== 'INPUT') e.preventDefault();
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1 z-40 w-56 rounded-xl border cx-border cx-canvas shadow-xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold cx-heading">Highlight Color</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetHighlight().run();
+                      setOpenRibbonMenu(null);
+                    }}
+                    className="text-[11px] font-medium text-[var(--cx-link)] hover:underline"
+                  >
+                    None
+                  </button>
+                </div>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {HIGHLIGHT_COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch.label}
+                      type="button"
+                      onClick={() => {
+                        editor.chain().focus().setHighlight({ color: swatch.value }).run();
+                        setOpenRibbonMenu(null);
+                      }}
+                      title={swatch.label}
+                      aria-label={`Highlight with ${swatch.label}`}
+                      className={`w-6 h-6 rounded-md border border-black/15 dark:border-white/20 transition-transform hover:scale-110 ${
+                        activeHighlightColor === swatch.value
+                          ? 'ring-2 ring-[var(--cx-accent)] ring-offset-1'
+                          : ''
+                      }`}
+                      style={{ backgroundColor: swatch.value }}
+                    />
+                  ))}
+                </div>
+                <label className="flex items-center justify-between gap-2 pt-1.5 border-t cx-border text-[11px] cx-muted cursor-pointer">
+                  <span>Custom highlight</span>
+                  <input
+                    type="color"
+                    value={
+                      /^#[0-9a-f]{6}$/i.test(activeHighlightColor)
+                        ? activeHighlightColor
+                        : '#fef08a'
+                    }
+                    onChange={(e) =>
+                      editor.chain().focus().setHighlight({ color: e.target.value }).run()
+                    }
+                    className="w-8 h-6 rounded border cx-border cx-surface p-0.5 cursor-pointer"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
+          {/* Text Alignment (Left, Center, Right, Justify) */}
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('left').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'left' }))}
+            title="Align Left"
+            aria-label="Align Left"
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('center').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'center' }))}
+            title="Align Center"
+            aria-label="Align Center"
+          >
+            <AlignCenter className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('right').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'right' }))}
+            title="Align Right"
+            aria-label="Align Right"
+          >
+            <AlignRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setTextAlign('justify').run()}
+            className={ribbonBtnClass(editor.isActive({ textAlign: 'justify' }))}
+            title="Justify"
+            aria-label="Justify"
+          >
+            <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Row 2: Ask AI + Quick Block Insert */}
+        <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t cx-border text-xs">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => openInlineAskGemini()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cx-accent-btn transition-opacity whitespace-nowrap shrink-0 min-h-[30px] mr-0.5"
+            title="Ask AI inline (rewrites highlighted text or drafts at your cursor)"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Ask AI</span>
+          </button>
+
+          <div className="w-px h-4 bg-[var(--cx-border)] mx-0.5 hidden sm:block" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() =>
+              editor
+                .chain()
+                .focus()
+                .insertContent({
+                  type: 'callout',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Lore Note: ' }] }],
+                })
+                .run()
+            }
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Callout Box"
+          >
+            <MessageSquareQuote className="w-3.5 h-3.5" />
+            <span>Callout</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+              applyTableHeaderColor(editor, '#1a73e8');
+              setInTable(true);
+              setActiveHeaderBg('#1a73e8');
+            }}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Styled Table"
+          >
+            <TableIcon className="w-3.5 h-3.5" />
+            <span>Table</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleBulletList().run()}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+              editor.isActive('bulletList')
+                ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+            title="Bullet List"
+          >
+            <List className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Bullets</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().toggleOrderedList().run()}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+              editor.isActive('orderedList')
+                ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
+                : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+            title="Numbered List"
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Numbered</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().setHorizontalRule().run()}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Divider"
+          >
+            <Minus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Divider</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().insertContent('[[').run()}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Insert Internal Wiki Link"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>Link Page</span>
+          </button>
+
+          <span className="ml-auto hidden lg:inline text-[11px] cx-muted whitespace-nowrap">
+            Type <code className="font-mono">/</code> for AI &amp; blocks ·{' '}
+            <code className="font-mono">[[</code> to link
+          </span>
+        </div>
+
+        {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
+        {inTable && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 shadow-xs px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
           {/* Row controls */}
           <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
@@ -904,7 +1632,190 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
-      {/* Floating Text-Selection Formatting Toolbar + "Ask Gemini" Button */}
+        {/* Inline "Ask AI" Rewrite / Draft-at-Cursor Bar + Diff Preview (stays visible under sticky ribbon) */}
+        {inlinePromptOpen && inlineSelectionRange && (
+          <div className="rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold cx-heading">
+                <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />
+                <span>Ask AI — Inline Co-Writer</span>
+                <span className="text-xs font-normal cx-muted">
+                  · {inlineSelectionRange.mode === 'cursor' ? 'Inserting at cursor' : 'Rewriting selection'} ·{' '}
+                  {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInlinePromptOpen(false);
+                  setDiffPreview(null);
+                  setInlineError(null);
+                }}
+                className="p-1.5 rounded-md cx-muted hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Close inline AI panel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!diffPreview ? (
+              <>
+                {inlineSelectionRange.mode === 'selection' ? (
+                  <div className="text-xs cx-muted mb-2.5 line-clamp-2 italic">
+                    Selected: “{inlineSelectionRange.text}”
+                  </div>
+                ) : (
+                  <div className="text-xs cx-muted mb-2.5">
+                    Describe what to draft—it will be inserted directly at your cursor position.
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 mb-2.5">
+                  <input
+                    type="text"
+                    value={inlineInstruction}
+                    onChange={(e) => setInlineInstruction(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !inlineLoading) {
+                        e.preventDefault();
+                        void runInlineGemini();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setInlinePromptOpen(false);
+                        setInlineError(null);
+                      }
+                    }}
+                    placeholder={
+                      inlineSelectionRange.mode === 'cursor'
+                        ? 'e.g., "Draft a blue-header table of regional guilds" or "Write a short tavern legend"'
+                        : 'e.g., "Turn this into a blue-header comparison table" or "Expand with lore details"'
+                    }
+                    className="flex-1 px-3 py-2 text-sm rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    disabled={inlineLoading || !inlineInstruction.trim()}
+                    onClick={() => void runInlineGemini()}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium cx-accent-btn disabled:opacity-50 rounded-lg transition-opacity whitespace-nowrap shrink-0 min-h-[40px]"
+                  >
+                    {inlineLoading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Drafting…</span>
+                      </>
+                    ) : (
+                      <span>Generate</span>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(inlineSelectionRange.mode === 'cursor'
+                    ? QUICK_AI_CURSOR_PROMPTS
+                    : QUICK_AI_PROMPTS
+                  ).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={inlineLoading}
+                      onClick={() => {
+                        setInlineInstruction(preset);
+                        void runInlineGemini(preset);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded-md border cx-border cx-canvas hover:border-[var(--cx-accent)] hover:text-[var(--cx-link)] transition-colors"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+
+                {inlineError && (
+                  <p className="mt-3 text-xs text-red-600 dark:text-red-400">{inlineError}</p>
+                )}
+              </>
+            ) : (
+              /* Diff / Output Preview with Apply Controls */
+              <div className="space-y-3">
+                <div
+                  className={
+                    inlineSelectionRange.mode === 'selection'
+                      ? 'grid grid-cols-1 md:grid-cols-2 gap-3'
+                      : 'grid grid-cols-1 gap-3'
+                  }
+                >
+                  {inlineSelectionRange.mode === 'selection' && (
+                    <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
+                      <div className="text-xs font-semibold text-red-700 dark:text-red-400 mb-1.5">
+                        Original Selection
+                      </div>
+                      <div className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+                        {diffPreview.originalText}
+                      </div>
+                    </div>
+                  )}
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+                    <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
+                      Proposed AI Output
+                    </div>
+                    <div
+                      className="codexia-ai-prose text-xs leading-relaxed max-h-56 overflow-y-auto"
+                      dangerouslySetInnerHTML={{ __html: diffPreview.rewrittenHtml }}
+                    />
+                  </div>
+                </div>
+
+                {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
+                  <div className="text-[11px] cx-muted">
+                    Context matched:{' '}
+                    {diffPreview.matchedSources.map((s) => s.title).join(' · ')}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDiffPreview(null)}
+                    className="px-3.5 py-2 text-xs font-medium cx-muted hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors min-h-[38px]"
+                  >
+                    Try Another Prompt
+                  </button>
+                  {inlineSelectionRange.mode === 'cursor' ? (
+                    <button
+                      type="button"
+                      onClick={applyDiffInsertAtCursor}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Insert at Cursor</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={applyDiffInsertBelow}
+                        className="px-3.5 py-2 text-xs font-medium border cx-border cx-canvas hover:opacity-90 rounded-lg transition-colors min-h-[38px]"
+                      >
+                        Insert Below
+                      </button>
+                      <button
+                        type="button"
+                        onClick={applyDiffReplace}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold cx-accent-btn rounded-lg transition-opacity min-h-[38px]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Replace Selection</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Floating Text-Selection Formatting Toolbar + "Ask AI" Button */}
       {selectionBarPos && !inlinePromptOpen && (
         <div
           style={{ top: selectionBarPos.top, left: selectionBarPos.left }}
@@ -913,7 +1824,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         >
           <button
             type="button"
-            onClick={openInlineAskGemini}
+            onClick={() => openInlineAskGemini()}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] transition-colors whitespace-nowrap shrink-0 mr-1"
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -994,149 +1905,6 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           >
             <Heading2 className="w-3.5 h-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* Inline "Ask Gemini" Rewrite / Expand Modal Bar + Diff Preview */}
-      {inlinePromptOpen && inlineSelectionRange && (
-        <div className="mb-5 rounded-xl border border-[#1a73e8]/40 bg-slate-50 dark:bg-[#161b22] p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-              <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400" />
-              <span>Ask AI — Inline Co-Writer</span>
-              <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-                · {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setInlinePromptOpen(false);
-                setDiffPreview(null);
-                setInlineError(null);
-              }}
-              className="p-1.5 rounded-md text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
-              aria-label="Close inline Gemini panel"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {!diffPreview ? (
-            <>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mb-2.5 line-clamp-2 italic">
-                Selected: “{inlineSelectionRange.text}”
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2 mb-2.5">
-                <input
-                  type="text"
-                  value={inlineInstruction}
-                  onChange={(e) => setInlineInstruction(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !inlineLoading) {
-                      e.preventDefault();
-                      void runInlineGemini();
-                    }
-                  }}
-                  placeholder='e.g., "Turn this into a blue-header comparison table" or "Expand with lore details"'
-                  className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
-                  autoFocus
-                />
-                <button
-                  type="button"
-                  disabled={inlineLoading || !inlineInstruction.trim()}
-                  onClick={() => void runInlineGemini()}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1a73e8] hover:bg-[#155ec2] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                >
-                  {inlineLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Drafting…</span>
-                    </>
-                  ) : (
-                    <span>Generate</span>
-                  )}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_AI_PROMPTS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    disabled={inlineLoading}
-                    onClick={() => {
-                      setInlineInstruction(preset);
-                      void runInlineGemini(preset);
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1117] text-slate-700 dark:text-slate-300 hover:border-[#1a73e8] hover:text-[#1a73e8] dark:hover:text-blue-400 transition-colors"
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-
-              {inlineError && (
-                <p className="mt-3 text-xs text-red-600 dark:text-red-400">{inlineError}</p>
-              )}
-            </>
-          ) : (
-            /* Diff Preview with Replace & Insert Below */
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/20 p-3">
-                  <div className="text-xs font-semibold text-red-700 dark:text-red-400 mb-1.5">
-                    Original Selection
-                  </div>
-                  <div className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
-                    {diffPreview.originalText}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
-                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 mb-1.5">
-                    Proposed AI Output
-                  </div>
-                  <div
-                    className="codexia-ai-prose text-xs text-slate-800 dark:text-slate-200 leading-relaxed max-h-56 overflow-y-auto"
-                    dangerouslySetInnerHTML={{ __html: diffPreview.rewrittenHtml }}
-                  />
-                </div>
-              </div>
-
-              {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Context matched:{' '}
-                  {diffPreview.matchedSources.map((s) => s.title).join(' · ')}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setDiffPreview(null)}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[38px]"
-                >
-                  Try Another Prompt
-                </button>
-                <button
-                  type="button"
-                  onClick={applyDiffInsertBelow}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#0d1117] hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors min-h-[38px]"
-                >
-                  Insert Below
-                </button>
-                <button
-                  type="button"
-                  onClick={applyDiffReplace}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1a73e8] hover:bg-[#155ec2] rounded-lg transition-colors min-h-[38px]"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Replace Selection</span>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       )}
 

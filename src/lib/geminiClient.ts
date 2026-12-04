@@ -94,6 +94,7 @@ export async function sendAiChat(params: {
 
 export async function requestAiInlineRewrite(params: {
   selectedText: string;
+  surroundingContext?: string;
   instruction: string;
   currentPage: WikiPage | null;
   useFullWikiContext: boolean;
@@ -104,6 +105,7 @@ export async function requestAiInlineRewrite(params: {
     headers: getAuthHeaders(),
     body: JSON.stringify({
       selectedText: params.selectedText,
+      surroundingContext: params.surroundingContext || undefined,
       instruction: params.instruction,
       currentPageId: params.currentPage?.id || null,
       currentPageTitle: params.currentPage?.title || 'Untitled Page',

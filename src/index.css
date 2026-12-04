@@ -245,11 +245,23 @@ html[data-theme="tavern"] {
 
 .codexia-editor .ProseMirror h3 {
   font-family: var(--font-sans);
-  font-size: 1.1rem;
+  font-size: 1.12rem;
   font-weight: 600;
   line-height: 1.4;
   margin-top: 1.25rem;
   margin-bottom: 0.3rem;
+  color: var(--cx-heading);
+}
+
+.codexia-editor .ProseMirror h4 {
+  font-family: var(--font-sans);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  margin-top: 1.1rem;
+  margin-bottom: 0.25rem;
   color: var(--cx-heading);
 }
 
@@ -258,14 +270,46 @@ html[data-theme="tavern"] {
   font-weight: 650;
 }
 
-/* Guarantee dark-theme readability even if pasted headings carried dark inline text colors */
+.codexia-editor .ProseMirror strong span[style*="color"],
+.codexia-editor .ProseMirror span[style*="color"] strong {
+  color: inherit;
+}
+
+.codexia-editor .ProseMirror sub,
+.codexia-editor .ProseMirror sup {
+  font-size: 0.74em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.codexia-editor .ProseMirror sup {
+  top: -0.45em;
+}
+
+.codexia-editor .ProseMirror sub {
+  bottom: -0.22em;
+}
+
+.codexia-editor .ProseMirror mark {
+  border-radius: 0.22rem;
+  padding: 0.05em 0.16em;
+  color: inherit;
+}
+
+/* Guarantee dark-theme heading contrast while respecting explicit user-selected font colors */
 .dark .codexia-editor .ProseMirror h1,
 .dark .codexia-editor .ProseMirror h2,
 .dark .codexia-editor .ProseMirror h3,
-.dark .codexia-editor .ProseMirror h1 span,
-.dark .codexia-editor .ProseMirror h2 span,
-.dark .codexia-editor .ProseMirror h3 span {
-  color: var(--cx-heading) !important;
+.dark .codexia-editor .ProseMirror h4 {
+  color: var(--cx-heading);
+}
+
+.dark .codexia-editor .ProseMirror h1 span:not([style*="color"]),
+.dark .codexia-editor .ProseMirror h2 span:not([style*="color"]),
+.dark .codexia-editor .ProseMirror h3 span:not([style*="color"]),
+.dark .codexia-editor .ProseMirror h4 span:not([style*="color"]) {
+  color: var(--cx-heading);
 }
 
 .codexia-editor .ProseMirror ul {

@@ -1004,7 +1004,7 @@ export default function App() {
         onNavigatePage={navigateToPage}
         onInsertIntoCurrentPage={(richHtml) => {
           handleSaveSnapshot('Before inserting AI draft');
-          editorRef.current?.insertRichHtmlAtEnd(richHtml);
+          editorRef.current?.insertRichHtmlAtCursor(richHtml);
         }}
         onCreatePageFromAi={async ({ title, icon, parentId, contentHtml }) => {
           await handleCreatePage(parentId, 'page', { title, icon, contentHtml });
