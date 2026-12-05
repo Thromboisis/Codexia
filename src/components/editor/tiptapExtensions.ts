@@ -1,7 +1,17 @@
 import { Extension, Mark, Node, mergeAttributes } from '@tiptap/core';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
-import type { Editor } from '@tiptap/react';
+import { ReactNodeViewRenderer, type Editor } from '@tiptap/react';
+import {
+  isAllowedVideoIframeSrc,
+  normalizeMediaAlign,
+  normalizeMediaWidth,
+  normalizeSafeMediaUrl,
+  parseEmbedVideoUrl,
+  type MediaAlignPreset,
+  type MediaWidthPreset,
+} from '../../lib/wikiUtils';
+import { MediaImageNodeView, MediaVideoNodeView } from './MediaNodeViews';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -32,6 +42,24 @@ declare module '@tiptap/core' {
       unsetLineHeight: () => ReturnType;
       setParagraphSpacing: (paragraphSpacing: string) => ReturnType;
       unsetParagraphSpacing: () => ReturnType;
+    };
+    wikiImage: {
+      setWikiImage: (attrs: {
+        src: string;
+        alt?: string;
+        caption?: string;
+        width?: MediaWidthPreset;
+        align?: MediaAlignPreset;
+      }) => ReturnType;
+    };
+    wikiVideo: {
+      setWikiVideo: (attrs: {
+        src: string;
+        embedType?: 'file' | 'youtube' | 'vimeo';
+        caption?: string;
+        width?: MediaWidthPreset;
+        align?: MediaAlignPreset;
+      }) => ReturnType;
     };
   }
 }
@@ -639,3 +667,295 @@ export function getActiveTableHeaderColor(editor: Editor): string {
   }
   return '#1a73e8';
 }
+
+function stopMediaControlEvent({ event }: { event: Event }): boolean {
+  const target = event.target as HTMLElement | null;
+  return Boolean(target?.closest('input, textarea, button, select'));
+}
+
+export const WikiImageExtension = Node.create({
+  name: 'wikiImage',
+  group: 'block',
+  atom: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      src: { default: '' },
+      alt: { default: '' },
+      caption: { default: '' },
+      width: { default: '100%' },
+      align: { default: 'center' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'figure[data-media-block="image"]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          const img = el.querySelector('img');
+          const rawSrc = img?.getAttribute('src') || el.getAttribute('data-media-src') || '';
+          const cleanSrc = normalizeSafeMediaUrl(rawSrc);
+          if (!cleanSrc) return false;
+          const figcaption = el.querySelector('figcaption');
+          return {
+            src: cleanSrc,
+            alt: img?.getAttribute('alt') || '',
+            caption: figcaption?.textContent?.trim() || el.getAttribute('data-media-caption') || '',
+            width: normalizeMediaWidth(el.getAttribute('data-media-width')),
+            align: normalizeMediaAlign(el.getAttribute('data-media-align')),
+          };
+        },
+      },
+      {
+        tag: 'img[src]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          if (el.closest('figure[data-media-block="image"]')) return false;
+          const cleanSrc = normalizeSafeMediaUrl(el.getAttribute('src') || '');
+          if (!cleanSrc) return false;
+          return {
+            src: cleanSrc,
+            alt: el.getAttribute('alt') || '',
+            caption: '',
+            width: '100%',
+            align: 'center',
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const cleanSrc = normalizeSafeMediaUrl(String(HTMLAttributes.src || '')) || '';
+    const alt = String(HTMLAttributes.alt || '');
+    const caption = String(HTMLAttributes.caption || '').trim();
+    const width = normalizeMediaWidth(HTMLAttributes.width);
+    const align = normalizeMediaAlign(HTMLAttributes.align);
+
+    const children: unknown[] = [['img', { src: cleanSrc, alt }]];
+    if (caption) {
+      children.push(['figcaption', {}, caption]);
+    }
+
+    return [
+      'figure',
+      {
+        'data-media-block': 'image',
+        'data-media-width': width,
+        'data-media-align': align,
+      },
+      ...children,
+    ];
+  },
+
+  addCommands() {
+    return {
+      setWikiImage:
+        (attrs) =>
+        ({ commands }) => {
+          const cleanSrc = normalizeSafeMediaUrl(attrs.src);
+          if (!cleanSrc) return false;
+          return commands.insertContent({
+            type: this.name,
+            attrs: {
+              src: cleanSrc,
+              alt: (attrs.alt || '').slice(0, 160),
+              caption: (attrs.caption || '').slice(0, 240),
+              width: normalizeMediaWidth(attrs.width),
+              align: normalizeMediaAlign(attrs.align),
+            },
+          });
+        },
+    };
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MediaImageNodeView, {
+      stopEvent: stopMediaControlEvent,
+    });
+  },
+});
+
+export const WikiVideoExtension = Node.create({
+  name: 'wikiVideo',
+  group: 'block',
+  atom: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      src: { default: '' },
+      embedType: { default: 'file' },
+      caption: { default: '' },
+      width: { default: '100%' },
+      align: { default: 'center' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'figure[data-media-block="video"]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          const iframe = el.querySelector('iframe');
+          const video = el.querySelector('video');
+          const sourceEl = video?.querySelector('source');
+          const figcaption = el.querySelector('figcaption');
+          const caption =
+            figcaption?.textContent?.trim() || el.getAttribute('data-media-caption') || '';
+          const width = normalizeMediaWidth(el.getAttribute('data-media-width'));
+          const align = normalizeMediaAlign(el.getAttribute('data-media-align'));
+
+          if (iframe) {
+            const iframeSrc = iframe.getAttribute('src') || '';
+            const parsed = parseEmbedVideoUrl(iframeSrc);
+            if (!parsed || !isAllowedVideoIframeSrc(parsed.embedUrl)) return false;
+            return {
+              src: parsed.embedUrl,
+              embedType: parsed.provider,
+              caption,
+              width,
+              align,
+            };
+          }
+
+          const rawVideoSrc =
+            video?.getAttribute('src') ||
+            sourceEl?.getAttribute('src') ||
+            el.getAttribute('data-media-src') ||
+            '';
+          const cleanSrc = normalizeSafeMediaUrl(rawVideoSrc);
+          if (!cleanSrc) return false;
+          return {
+            src: cleanSrc,
+            embedType: 'file',
+            caption,
+            width,
+            align,
+          };
+        },
+      },
+      {
+        tag: 'video[src]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          if (el.closest('figure[data-media-block="video"]')) return false;
+          const cleanSrc = normalizeSafeMediaUrl(el.getAttribute('src') || '');
+          if (!cleanSrc) return false;
+          return {
+            src: cleanSrc,
+            embedType: 'file',
+            caption: '',
+            width: '100%',
+            align: 'center',
+          };
+        },
+      },
+      {
+        tag: 'iframe[src]',
+        getAttrs: (el) => {
+          if (typeof el === 'string') return false;
+          if (el.closest('figure[data-media-block="video"]')) return false;
+          const parsed = parseEmbedVideoUrl(el.getAttribute('src') || '');
+          if (!parsed) return false;
+          return {
+            src: parsed.embedUrl,
+            embedType: parsed.provider,
+            caption: '',
+            width: '100%',
+            align: 'center',
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const rawSrc = String(HTMLAttributes.src || '');
+    const embedType = String(HTMLAttributes.embedType || 'file');
+    const caption = String(HTMLAttributes.caption || '').trim();
+    const width = normalizeMediaWidth(HTMLAttributes.width);
+    const align = normalizeMediaAlign(HTMLAttributes.align);
+
+    let mediaEl: unknown[];
+    let resolvedEmbedType = 'file';
+    if (embedType === 'youtube' || embedType === 'vimeo') {
+      const parsed = parseEmbedVideoUrl(rawSrc);
+      const safeEmbed = parsed ? parsed.embedUrl : '';
+      resolvedEmbedType = parsed ? parsed.provider : 'file';
+      mediaEl = [
+        'iframe',
+        {
+          src: safeEmbed,
+          frameborder: '0',
+          allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
+          allowfullscreen: 'true',
+          referrerpolicy: 'strict-origin-when-cross-origin',
+        },
+      ];
+    } else {
+      const cleanSrc = normalizeSafeMediaUrl(rawSrc) || '';
+      mediaEl = [
+        'video',
+        {
+          src: cleanSrc,
+          controls: 'true',
+          playsinline: 'true',
+          preload: 'metadata',
+        },
+      ];
+    }
+
+    const children: unknown[] = [mediaEl];
+    if (caption) {
+      children.push(['figcaption', {}, caption]);
+    }
+
+    return [
+      'figure',
+      {
+        'data-media-block': 'video',
+        'data-media-width': width,
+        'data-media-align': align,
+        'data-video-embed': resolvedEmbedType,
+      },
+      ...children,
+    ];
+  },
+
+  addCommands() {
+    return {
+      setWikiVideo:
+        (attrs) =>
+        ({ commands }) => {
+          const parsedEmbed =
+            attrs.embedType === 'youtube' || attrs.embedType === 'vimeo'
+              ? parseEmbedVideoUrl(attrs.src)
+              : null;
+          const cleanSrc = parsedEmbed ? parsedEmbed.embedUrl : normalizeSafeMediaUrl(attrs.src);
+          if (!cleanSrc) return false;
+          return commands.insertContent({
+            type: this.name,
+            attrs: {
+              src: cleanSrc,
+              embedType: parsedEmbed ? parsedEmbed.provider : 'file',
+              caption: (attrs.caption || '').slice(0, 240),
+              width: normalizeMediaWidth(attrs.width),
+              align: normalizeMediaAlign(attrs.align),
+            },
+          });
+        },
+    };
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(MediaVideoNodeView, {
+      stopEvent: stopMediaControlEvent,
+    });
+  },
+});
+

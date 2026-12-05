@@ -586,6 +586,61 @@ html[data-theme="tavern"] {
   margin: 0.65rem 0;
 }
 
+.codexia-ai-prose figure[data-media-block] {
+  margin: 0.9rem auto;
+  max-width: 100%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="25%"] {
+  width: 25%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="50%"] {
+  width: 50%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-width="75%"] {
+  width: 75%;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-align="left"] {
+  margin-left: 0;
+  margin-right: auto;
+}
+
+.codexia-ai-prose figure[data-media-block][data-media-align="right"] {
+  margin-left: auto;
+  margin-right: 0;
+}
+
+.codexia-ai-prose figure[data-media-block] img,
+.codexia-ai-prose figure[data-media-block] video {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.625rem;
+  border: 1px solid var(--cx-border);
+}
+
+.codexia-ai-prose figure[data-media-block] iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 0.625rem;
+}
+
+.codexia-ai-prose figure[data-media-block] figcaption {
+  margin-top: 0.35rem;
+  font-size: 0.75rem;
+  text-align: center;
+  color: var(--cx-muted);
+}
+
+.codexia-editor .ProseMirror .cx-media-wrapper {
+  user-select: none;
+}
+
 /* Live Collaborative Remote Cursors */
 .codexia-editor .ProseMirror .collaboration-cursor__caret {
   border-left: 2px solid #1a73e8;

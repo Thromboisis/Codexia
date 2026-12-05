@@ -38,10 +38,12 @@ import {
   Columns3,
   Copy,
   Cpu,
+  Film,
   Heading1,
   Heading2,
   Heading3,
   Highlighter,
+  Image as ImageIcon,
   IndentDecrease,
   IndentIncrease,
   Italic,
@@ -78,8 +80,11 @@ import {
   StyledTableHeader,
   SubscriptExtension,
   SuperscriptExtension,
+  WikiImageExtension,
   WikiLinkExtension,
+  WikiVideoExtension,
 } from './tiptapExtensions';
+import { MediaInsertModal, type MediaInsertPayload } from './MediaInsertModal';
 import {
   deleteAiInlineHistoryEntryRemote,
   fetchAiHistory,
@@ -91,7 +96,7 @@ import {
   sanitizeCollaboratorName,
   type CollaboratorIdentity,
 } from '../../lib/collabClient';
-import { fetchLocalPage, getSessionToken } from '../../lib/storageService';
+import { fetchLocalPage, getSessionToken, uploadLocalMedia } from '../../lib/storageService';
 import {
   STYLE_LINE_HEIGHT_OPTIONS,
   STYLE_PARAGRAPH_SPACING_OPTIONS,
@@ -317,6 +322,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const initialHtmlRef = useRef<string>(page.contentHtml);
   const lastCursorPosRef = useRef<{ from: number; to: number } | null>(null);
   const openInlineAskRef = useRef<(ed?: NonNullable<ReturnType<typeof useEditor>>) => void>(() => {});
+  const openMediaDialogRef = useRef<(kind: 'image' | 'video') => void>(() => {});
+  const handleMediaFilesUploadRef = useRef<(files: File[], dropPos?: number) => Promise<void>>(
+    async () => {}
+  );
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
 
@@ -342,6 +351,11 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [selectionBarPos, setSelectionBarPos] = useState<FloatingPos | null>(null);
   const [triggerMenu, setTriggerMenu] = useState<TriggerMenuState | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [mediaDialogKind, setMediaDialogKind] = useState<'image' | 'video' | null>(null);
+  const [mediaUploadStatus, setMediaUploadStatus] = useState<{
+    kind: 'uploading' | 'error';
+    message: string;
+  } | null>(null);
 
   // Inline "Ask AI" state (supports both selected text rewrite and cursor-position drafting)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false);
@@ -365,6 +379,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   const [expandedInlineHistId, setExpandedInlineHistId] = useState<string | null>(null);
   const [copiedInlineHistId, setCopiedInlineHistId] = useState<string | null>(null);
 
+  openMediaDialogRef.current = (kind) => setMediaDialogKind(kind);
+
   const loadInlineHistory = useCallback(
     async (allPagesScope: boolean) => {
       setInlineHistoryLoading(true);
@@ -386,7 +402,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     }
   }, [inlinePromptOpen, inlineHistoryOpen, inlineHistoryAllPages, loadInlineHistory]);
 
-  const slashCommands: SlashCommandItem[] = useMemo(
+  const slashCommands = useMemo<SlashCommandItem[]>(
     () => [
       {
         id: 'ask-ai',
@@ -419,6 +435,22 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         keywords: 'h3 heading small',
         icon: <Heading3 className="w-4 h-4" />,
         run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
+      },
+      {
+        id: 'image',
+        label: 'Image',
+        description: 'Upload a picture/map or embed from URL',
+        keywords: 'image picture photo map art illustration png jpg webp gif media',
+        icon: <ImageIcon className="w-4 h-4" />,
+        run: () => openMediaDialogRef.current('image'),
+      },
+      {
+        id: 'video',
+        label: 'Video',
+        description: 'Upload a video clip or embed YouTube / Vimeo',
+        keywords: 'video movie clip mp4 webm youtube vimeo embed media',
+        icon: <Film className="w-4 h-4" />,
+        run: () => openMediaDialogRef.current('video'),
       },
       {
         id: 'callout',
@@ -521,6 +553,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       StyledTableHeader,
       StyledTableCell,
       CalloutExtension,
+      WikiImageExtension,
+      WikiVideoExtension,
       WikiLinkExtension,
       Placeholder.configure({
         placeholder: 'Write lore here… Type "/" for Ask AI & blocks, or "[[" to link any wiki page.',
@@ -558,6 +592,31 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           }
         }
         return false;
+      },
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved || !view.editable) return false;
+        const files = Array.from(event.dataTransfer?.files || []).filter((file) =>
+          file.type.startsWith('image/') ||
+          file.type.startsWith('video/') ||
+          /\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i.test(file.name)
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        const coords = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        void handleMediaFilesUploadRef.current(files, coords?.pos);
+        return true;
+      },
+      handlePaste: (view, event) => {
+        if (!view.editable) return false;
+        const files = Array.from(event.clipboardData?.files || []).filter((file) =>
+          file.type.startsWith('image/') ||
+          file.type.startsWith('video/') ||
+          /\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i.test(file.name)
+        );
+        if (files.length === 0) return false;
+        event.preventDefault();
+        void handleMediaFilesUploadRef.current(files);
+        return true;
       },
     },
   });
@@ -773,8 +832,79 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       setInlineHistoryOpen(false);
       setDiffPreview(null);
       setInlineError(null);
+      setMediaDialogKind(null);
     }
   }, [editor, editable]);
+
+  handleMediaFilesUploadRef.current = async (files: File[], dropPos?: number) => {
+    if (!editor || editor.isDestroyed || !editor.isEditable || files.length === 0) return;
+    setMediaUploadStatus({
+      kind: 'uploading',
+      message: files.length === 1 ? `Uploading ${files[0].name}…` : `Uploading ${files.length} media files…`,
+    });
+    try {
+      let targetPos = dropPos;
+      for (const file of files) {
+        const uploaded = await uploadLocalMedia(file);
+        if (editor.isDestroyed) return;
+        const chain = editor.chain().focus();
+        if (typeof targetPos === 'number') {
+          const clamped = Math.max(0, Math.min(targetPos, editor.state.doc.content.size));
+          chain.setTextSelection(clamped);
+          targetPos = undefined;
+        }
+        if (uploaded.kind === 'image') {
+          chain.setWikiImage({ src: uploaded.url, width: '100%', align: 'center' }).run();
+        } else {
+          chain
+            .setWikiVideo({ src: uploaded.url, embedType: 'file', width: '100%', align: 'center' })
+            .run();
+        }
+      }
+      setMediaUploadStatus(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Media upload failed.';
+      setMediaUploadStatus({ kind: 'error', message: msg });
+      window.setTimeout(() => {
+        setMediaUploadStatus((curr) => (curr?.message === msg ? null : curr));
+      }, 5000);
+    }
+  };
+
+  const handleInsertMediaFromDialog = useCallback(
+    (payload: MediaInsertPayload) => {
+      if (!editor || editor.isDestroyed) return;
+      if (!editor.isEditable) editor.setEditable(true, false);
+      const saved = lastCursorPosRef.current;
+      const chain = editor.chain().focus();
+      if (saved) {
+        const clamped = Math.max(0, Math.min(saved.to, editor.state.doc.content.size));
+        chain.setTextSelection(clamped);
+      }
+      if (payload.kind === 'image') {
+        chain
+          .setWikiImage({
+            src: payload.src,
+            alt: payload.alt,
+            caption: payload.caption,
+            width: payload.width,
+            align: payload.align,
+          })
+          .run();
+      } else {
+        chain
+          .setWikiVideo({
+            src: payload.src,
+            embedType: payload.embedType,
+            caption: payload.caption,
+            width: payload.width,
+            align: payload.align,
+          })
+          .run();
+      }
+    },
+    [editor]
+  );
 
   useImperativeHandle(
     ref,
@@ -1863,6 +1993,28 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setMediaDialogKind('image')}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Embed Image (Upload or URL)"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Image</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setMediaDialogKind('video')}
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            title="Embed Video (Upload, YouTube, or Vimeo)"
+          >
+            <Film className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Video</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().setHorizontalRule().run()}
             className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Divider"
@@ -2650,8 +2802,41 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         </div>
       )}
 
+      {editable && mediaUploadStatus && (
+        <div
+          className={`mb-3 rounded-xl border px-3.5 py-2 text-xs flex items-center justify-between gap-2 ${
+            mediaUploadStatus.kind === 'error'
+              ? 'border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+              : 'border-[var(--cx-accent)]/40 cx-surface cx-heading'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {mediaUploadStatus.kind === 'uploading' && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--cx-accent)]" />
+            )}
+            <span>{mediaUploadStatus.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMediaUploadStatus(null)}
+            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+            aria-label="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main TipTap WYSIWYG Canvas */}
       <EditorContent editor={editor} />
+
+      {editable && mediaDialogKind && (
+        <MediaInsertModal
+          kind={mediaDialogKind}
+          onClose={() => setMediaDialogKind(null)}
+          onInsert={handleInsertMediaFromDialog}
+        />
+      )}
 
       {/* `/` Slash Command Dropdown */}
       {editable && triggerMenu?.type === 'slash' && (

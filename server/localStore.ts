@@ -383,6 +383,10 @@ function getRevisionsDir(dataDir: string): string {
   return path.join(dataDir, 'revisions');
 }
 
+function getMediaDir(dataDir: string): string {
+  return path.join(dataDir, 'media');
+}
+
 function writeFolderReadme(dataDir: string): void {
   const readmeFile = path.join(dataDir, 'README.txt');
   if (!fs.existsSync(readmeFile)) {
@@ -397,6 +401,7 @@ function writeFolderReadme(dataDir: string): void {
         '- workspace.json : Workspace title and settings',
         '- pages/*.json   : Individual wiki collections and lore pages',
         '- revisions/     : Page snapshot history',
+        '- media/         : Uploaded images and videos embedded in pages',
         '',
       ].join('\n'),
       'utf8'
@@ -407,6 +412,7 @@ function writeFolderReadme(dataDir: string): void {
 function ensureFolderInitialized(dataDir: string, defaultWorkspaceName?: string): void {
   fs.mkdirSync(getPagesDir(dataDir), { recursive: true });
   fs.mkdirSync(getRevisionsDir(dataDir), { recursive: true });
+  fs.mkdirSync(getMediaDir(dataDir), { recursive: true });
   writeFolderReadme(dataDir);
 
   const workspaceFile = path.join(dataDir, 'workspace.json');
@@ -581,6 +587,7 @@ export function setProjectFolder(params: {
 
   fs.mkdirSync(getPagesDir(nextDir), { recursive: true });
   fs.mkdirSync(getRevisionsDir(nextDir), { recursive: true });
+  fs.mkdirSync(getMediaDir(nextDir), { recursive: true });
 
   let copiedCount = 0;
   const targetHasWorkspace = fs.existsSync(path.join(nextDir, 'workspace.json'));
@@ -602,6 +609,10 @@ export function setProjectFolder(params: {
     const prevRevsDir = getRevisionsDir(prevDir);
     if (fs.existsSync(prevRevsDir)) {
       fs.cpSync(prevRevsDir, getRevisionsDir(nextDir), { recursive: true, force: false });
+    }
+    const prevMediaDir = getMediaDir(prevDir);
+    if (fs.existsSync(prevMediaDir)) {
+      fs.cpSync(prevMediaDir, getMediaDir(nextDir), { recursive: true, force: false });
     }
   }
 
@@ -1177,4 +1188,173 @@ export function deleteAiInlineHistoryEntry(entryId: string): void {
     fs.unlinkSync(targetFile);
   }
 }
+
+// ============================================================================
+// LOCAL PROJECT MEDIA STORAGE (IMAGES & VIDEOS)
+// ============================================================================
+
+export const MEDIA_FILENAME_RE =
+  /^[a-zA-Z0-9_-]{4,120}\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv)$/i;
+
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_VIDEO_BYTES = 60 * 1024 * 1024; // 60 MB
+
+interface MediaSpec {
+  ext: string;
+  mimeType: string;
+  kind: 'image' | 'video';
+}
+
+const MIME_TO_MEDIA_SPEC: Record<string, MediaSpec> = {
+  'image/png': { ext: 'png', mimeType: 'image/png', kind: 'image' },
+  'image/jpeg': { ext: 'jpg', mimeType: 'image/jpeg', kind: 'image' },
+  'image/jpg': { ext: 'jpg', mimeType: 'image/jpeg', kind: 'image' },
+  'image/gif': { ext: 'gif', mimeType: 'image/gif', kind: 'image' },
+  'image/webp': { ext: 'webp', mimeType: 'image/webp', kind: 'image' },
+  'video/mp4': { ext: 'mp4', mimeType: 'video/mp4', kind: 'video' },
+  'video/webm': { ext: 'webm', mimeType: 'video/webm', kind: 'video' },
+  'video/quicktime': { ext: 'mov', mimeType: 'video/quicktime', kind: 'video' },
+  'video/x-m4v': { ext: 'm4v', mimeType: 'video/x-m4v', kind: 'video' },
+  'video/ogg': { ext: 'ogv', mimeType: 'video/ogg', kind: 'video' },
+};
+
+const EXT_TO_MEDIA_SPEC: Record<string, MediaSpec> = {
+  png: { ext: 'png', mimeType: 'image/png', kind: 'image' },
+  jpg: { ext: 'jpg', mimeType: 'image/jpeg', kind: 'image' },
+  jpeg: { ext: 'jpg', mimeType: 'image/jpeg', kind: 'image' },
+  gif: { ext: 'gif', mimeType: 'image/gif', kind: 'image' },
+  webp: { ext: 'webp', mimeType: 'image/webp', kind: 'image' },
+  mp4: { ext: 'mp4', mimeType: 'video/mp4', kind: 'video' },
+  webm: { ext: 'webm', mimeType: 'video/webm', kind: 'video' },
+  mov: { ext: 'mov', mimeType: 'video/quicktime', kind: 'video' },
+  m4v: { ext: 'm4v', mimeType: 'video/x-m4v', kind: 'video' },
+  ogv: { ext: 'ogv', mimeType: 'video/ogg', kind: 'video' },
+};
+
+function matchesMediaMagicBytes(buffer: Buffer, ext: string): boolean {
+  if (buffer.length < 12) return false;
+  switch (ext) {
+    case 'png':
+      return (
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0d &&
+        buffer[5] === 0x0a &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0x0a
+      );
+    case 'jpg':
+      return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case 'gif': {
+      const hdr = buffer.subarray(0, 4).toString('ascii');
+      return hdr === 'GIF8';
+    }
+    case 'webp':
+      return (
+        buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case 'mp4':
+    case 'mov':
+    case 'm4v': {
+      const box = buffer.subarray(4, 8).toString('ascii');
+      return box === 'ftyp' || box === 'moov' || box === 'mdat' || box === 'wide' || box === 'free';
+    }
+    case 'webm':
+      return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    case 'ogv':
+      return buffer.subarray(0, 4).toString('ascii') === 'OggS';
+    default:
+      return false;
+  }
+}
+
+export function isValidMediaFilename(filename: string): boolean {
+  return typeof filename === 'string' && MEDIA_FILENAME_RE.test(filename);
+}
+
+export function saveMediaFile(params: {
+  buffer: Buffer;
+  mimeType?: string;
+  originalName?: string;
+}): {
+  filename: string;
+  url: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'video';
+} {
+  const { buffer, mimeType = '', originalName = '' } = params;
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new Error('Uploaded file is empty.');
+  }
+
+  const normalizedMime = mimeType.split(';')[0].trim().toLowerCase();
+  const extFromName = path.extname(originalName).replace(/^\./, '').toLowerCase();
+
+  let spec: MediaSpec | undefined = MIME_TO_MEDIA_SPEC[normalizedMime];
+  if (!spec && (!normalizedMime || normalizedMime === 'application/octet-stream')) {
+    spec = EXT_TO_MEDIA_SPEC[extFromName];
+  }
+
+  if (!spec) {
+    throw new Error(
+      'Unsupported file format. Supported images: PNG, JPEG, GIF, WebP. Supported videos: MP4, WebM, MOV, OGG.'
+    );
+  }
+
+  const maxBytes = spec.kind === 'image' ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+  if (buffer.length > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`File exceeds maximum ${spec.kind} upload size of ${maxMb} MB.`);
+  }
+
+  if (!matchesMediaMagicBytes(buffer, spec.ext)) {
+    throw new Error('File contents do not match a valid image or video format.');
+  }
+
+  const dataDir = requireActiveDataDir();
+  const mediaDir = getMediaDir(dataDir);
+  fs.mkdirSync(mediaDir, { recursive: true });
+
+  const prefix = spec.kind === 'image' ? 'img' : 'vid';
+  const filename = `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}.${spec.ext}`;
+  const targetFile = assertSafePathInside(mediaDir, path.join(mediaDir, filename));
+  const tmpFile = assertSafePathInside(
+    mediaDir,
+    path.join(mediaDir, `.tmp-${crypto.randomBytes(6).toString('hex')}.${spec.ext}`)
+  );
+
+  fs.writeFileSync(tmpFile, buffer);
+  fs.renameSync(tmpFile, targetFile);
+
+  return {
+    filename,
+    url: `/api/media/${filename}`,
+    mimeType: spec.mimeType,
+    size: buffer.length,
+    kind: spec.kind,
+  };
+}
+
+export function resolveMediaFilePath(filename: string): { filePath: string; mimeType: string } {
+  if (!isValidMediaFilename(filename)) {
+    throw new Error('Invalid media filename.');
+  }
+  const dataDir = requireActiveDataDir();
+  const mediaDir = getMediaDir(dataDir);
+  const targetFile = assertSafePathInside(mediaDir, path.join(mediaDir, filename));
+  if (!fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+    throw new Error('Media file not found.');
+  }
+  const ext = path.extname(filename).replace(/^\./, '').toLowerCase();
+  const spec = EXT_TO_MEDIA_SPEC[ext];
+  return {
+    filePath: targetFile,
+    mimeType: spec?.mimeType || 'application/octet-stream',
+  };
+}
+
 

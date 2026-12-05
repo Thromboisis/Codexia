@@ -7,8 +7,182 @@ marked.setOptions({
   breaks: false,
 });
 
+export const LOCAL_MEDIA_URL_RE =
+  /^\/api\/media\/([a-zA-Z0-9_-]{4,120}\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv))(?:\?.*)?$/i;
+
+export const ALLOWED_MEDIA_WIDTHS = ['25%', '50%', '75%', '100%'] as const;
+export type MediaWidthPreset = (typeof ALLOWED_MEDIA_WIDTHS)[number];
+
+export const ALLOWED_MEDIA_ALIGNS = ['left', 'center', 'right'] as const;
+export type MediaAlignPreset = (typeof ALLOWED_MEDIA_ALIGNS)[number];
+
+export function normalizeMediaWidth(val: unknown): MediaWidthPreset {
+  const s = typeof val === 'string' ? val.trim() : '';
+  return (ALLOWED_MEDIA_WIDTHS as readonly string[]).includes(s)
+    ? (s as MediaWidthPreset)
+    : '100%';
+}
+
+export function normalizeMediaAlign(val: unknown): MediaAlignPreset {
+  const s = typeof val === 'string' ? val.trim() : '';
+  return (ALLOWED_MEDIA_ALIGNS as readonly string[]).includes(s)
+    ? (s as MediaAlignPreset)
+    : 'center';
+}
+
+export function stripMediaSignature(url: string): string {
+  const trimmed = String(url || '').trim();
+  const match = trimmed.match(LOCAL_MEDIA_URL_RE);
+  if (match) {
+    return `/api/media/${match[1]}`;
+  }
+  return trimmed;
+}
+
+export function extractMediaFilenameFromUrl(url: string): string | null {
+  const match = String(url || '').trim().match(LOCAL_MEDIA_URL_RE);
+  return match ? match[1] : null;
+}
+
+export function isSafeMediaUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return false;
+  if (LOCAL_MEDIA_URL_RE.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeSafeMediaUrl(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!isSafeMediaUrl(trimmed)) return null;
+  return stripMediaSignature(trimmed);
+}
+
+export function parseEmbedVideoUrl(rawUrl: string): {
+  provider: 'youtube' | 'vimeo';
+  embedUrl: string;
+} | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+
+  // YouTube: watch?v=..., youtu.be/..., /embed/..., /shorts/...
+  let ytId: string | null = null;
+  if (host === 'youtu.be') {
+    ytId = parsed.pathname.split('/').filter(Boolean)[0] || null;
+  } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+    if (parsed.pathname === '/watch') {
+      ytId = parsed.searchParams.get('v');
+    } else {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live') {
+        ytId = parts[1] || null;
+      }
+    }
+  }
+  if (ytId && /^[a-zA-Z0-9_-]{6,20}$/.test(ytId)) {
+    return {
+      provider: 'youtube',
+      embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}`,
+    };
+  }
+
+  // Vimeo: vimeo.com/123456 or player.vimeo.com/video/123456
+  let vimeoId: string | null = null;
+  if (host === 'vimeo.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    vimeoId = parts[parts.length - 1] || null;
+  } else if (host === 'player.vimeo.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'video') {
+      vimeoId = parts[1] || null;
+    }
+  }
+  if (vimeoId && /^\d{5,15}$/.test(vimeoId)) {
+    return {
+      provider: 'vimeo',
+      embedUrl: `https://player.vimeo.com/video/${vimeoId}`,
+    };
+  }
+
+  return null;
+}
+
+export function isAllowedVideoIframeSrc(rawSrc: string): boolean {
+  const parsed = parseEmbedVideoUrl(rawSrc);
+  if (!parsed) return false;
+  const trimmed = String(rawSrc || '').trim();
+  return (
+    /^https:\/\/(www\.)?youtube(-nocookie)?\.com\/embed\/[a-zA-Z0-9_-]{6,20}(\?.*)?$/i.test(
+      trimmed
+    ) || /^https:\/\/player\.vimeo\.com\/video\/\d{5,15}(\?.*)?$/i.test(trimmed)
+  );
+}
+
+let purifyHooksConfigured = false;
+function ensureDomPurifyHooks(): void {
+  if (purifyHooksConfigured || typeof DOMPurify.addHook !== 'function') return;
+  purifyHooksConfigured = true;
+
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    const tag = node.tagName ? node.tagName.toUpperCase() : '';
+    if (tag === 'IFRAME') {
+      const src = node.getAttribute('src') || '';
+      if (!isAllowedVideoIframeSrc(src)) {
+        node.remove();
+        return;
+      }
+      node.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+      node.setAttribute('allowfullscreen', 'true');
+      node.removeAttribute('srcdoc');
+    } else if (tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE') {
+      const src = node.getAttribute('src');
+      if (src) {
+        const clean = normalizeSafeMediaUrl(src);
+        if (!clean) {
+          node.removeAttribute('src');
+        } else {
+          node.setAttribute('src', clean);
+        }
+      }
+      if (tag === 'VIDEO') {
+        node.setAttribute('controls', 'true');
+        node.setAttribute('playsinline', 'true');
+        if (!node.getAttribute('preload')) {
+          node.setAttribute('preload', 'metadata');
+        }
+      }
+    }
+
+    if (node.hasAttribute?.('data-media-src')) {
+      const clean = normalizeSafeMediaUrl(node.getAttribute('data-media-src') || '');
+      if (!clean) {
+        node.removeAttribute('data-media-src');
+      } else {
+        node.setAttribute('data-media-src', clean);
+      }
+    }
+  });
+}
+
 export function sanitizeWikiHtml(html: string): string {
+  ensureDomPurifyHooks();
   return DOMPurify.sanitize(html, {
+    ADD_TAGS: ['figure', 'figcaption', 'video', 'source', 'iframe'],
     ADD_ATTR: [
       'data-wiki-link',
       'data-page-id',
@@ -17,12 +191,31 @@ export function sanitizeWikiHtml(html: string): string {
       'data-indent',
       'data-line-height',
       'data-para-spacing',
+      'data-media-block',
+      'data-media-kind',
+      'data-media-src',
+      'data-media-width',
+      'data-media-align',
+      'data-media-caption',
+      'data-video-embed',
       'colspan',
       'rowspan',
       'colwidth',
       'style',
       'target',
       'rel',
+      'src',
+      'alt',
+      'controls',
+      'playsinline',
+      'preload',
+      'type',
+      'width',
+      'height',
+      'allow',
+      'allowfullscreen',
+      'frameborder',
+      'referrerpolicy',
     ],
   }).slice(0, BLUEPRINT_LIMITS.MAX_HTML_LEN);
 }

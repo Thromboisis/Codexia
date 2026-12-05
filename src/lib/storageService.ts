@@ -187,3 +187,69 @@ export async function saveLocalRevision(
   );
   return res.revision;
 }
+
+export interface UploadedMediaResult {
+  filename: string;
+  url: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'video';
+}
+
+export async function uploadLocalMedia(file: File): Promise<UploadedMediaResult> {
+  const headers: Record<string, string> = {
+    'Content-Type': file.type || 'application/octet-stream',
+    'X-File-Name': encodeURIComponent(file.name || 'media'),
+  };
+  if (sessionToken) {
+    headers.Authorization = `Bearer ${sessionToken}`;
+  }
+  const response = await fetch('/api/media/upload', {
+    method: 'POST',
+    headers,
+    body: file,
+  });
+  const data = (await response.json().catch(() => ({}))) as UploadedMediaResult & { error?: string };
+  if (!response.ok) {
+    throw new Error(data.error || `Media upload failed (${response.status})`);
+  }
+  return data;
+}
+
+const signedMediaUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+export async function resolveProtectedMediaUrl(rawUrl: string): Promise<string> {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (!sessionToken) return trimmed;
+
+  const match = trimmed.match(
+    /^\/api\/media\/([a-zA-Z0-9_-]{4,120}\.(png|jpe?g|gif|webp|mp4|webm|mov|m4v|ogv))(?:\?.*)?$/i
+  );
+  if (!match) return trimmed;
+  const filename = match[1];
+  const cacheKey = `${sessionToken.slice(0, 12)}:${filename}`;
+  const cached = signedMediaUrlCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 60_000) {
+    return cached.url;
+  }
+
+  try {
+    const res = await apiRequest<{ urls?: Record<string, string> }>('/api/media/sign', {
+      method: 'POST',
+      body: JSON.stringify({ filenames: [filename] }),
+    });
+    const signedUrl = res.urls?.[filename];
+    if (signedUrl) {
+      signedMediaUrlCache.set(cacheKey, {
+        url: signedUrl,
+        expiresAt: Date.now() + 1000 * 60 * 60 * 5,
+      });
+      return signedUrl;
+    }
+  } catch {
+    // Fallback to raw path
+  }
+  return trimmed;
+}
+

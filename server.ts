@@ -39,6 +39,7 @@ import {
   getServerCustomThemes,
   getServerDefaultTheme,
   isDataDirLockedByEnv,
+  isValidMediaFilename,
   listAiChatSessions,
   listAiInlineHistory,
   listRevisions,
@@ -46,7 +47,9 @@ import {
   openExistingProject,
   recordAiInlineHistory,
   reorderPages,
+  resolveMediaFilePath,
   saveAiChatSession,
+  saveMediaFile,
   saveServerCustomTheme,
   setProjectFolder,
   setServerDefaultAiModel,
@@ -126,6 +129,32 @@ function requireAppAuth(
     return;
   }
   next();
+}
+
+const MEDIA_URL_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+
+function issueMediaSignature(filename: string): { msig: string; mexp: string } {
+  const mexp = String(Date.now() + MEDIA_URL_TTL_MS);
+  const msig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`media:${filename}:${mexp}`)
+    .digest('hex');
+  return { msig, mexp };
+}
+
+function verifyMediaSignature(filename: string, msigRaw: unknown, mexpRaw: unknown): boolean {
+  if (typeof msigRaw !== 'string' || typeof mexpRaw !== 'string') return false;
+  if (!/^\d{10,16}$/.test(mexpRaw)) return false;
+  const exp = Number(mexpRaw);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .update(`media:${filename}:${mexpRaw}`)
+    .digest('hex');
+  const a = Buffer.from(msigRaw, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export interface StartCodexiaServerOptions {
@@ -486,6 +515,109 @@ export async function startCodexiaServer(
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Failed to save revision.',
       });
+    }
+  });
+
+  // =========================================================================
+  // LOCAL PROJECT MEDIA UPLOAD & STREAMING ROUTES
+  // =========================================================================
+  const mediaUploadRawParser = express.raw({
+    type: ['image/*', 'video/*', 'application/octet-stream'],
+    limit: '62mb',
+  });
+
+  app.post('/api/media/upload', requireAppAuth, (req, res) => {
+    mediaUploadRawParser(req, res, (parseErr) => {
+      if (parseErr) {
+        const status = (parseErr as { status?: number })?.status === 413 ? 413 : 400;
+        res.status(status).json({
+          error:
+            status === 413
+              ? 'Uploaded file exceeds the maximum allowed media size (60 MB for video, 15 MB for images).'
+              : parseErr instanceof Error
+                ? parseErr.message
+                : 'Invalid media upload payload.',
+        });
+        return;
+      }
+
+      try {
+        const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = String(req.headers['content-type'] || '');
+        let originalName = '';
+        const rawHeaderName = req.headers['x-file-name'];
+        if (typeof rawHeaderName === 'string' && rawHeaderName.trim()) {
+          try {
+            originalName = decodeURIComponent(rawHeaderName.trim());
+          } catch {
+            originalName = rawHeaderName.trim();
+          }
+        }
+        const saved = saveMediaFile({
+          buffer,
+          mimeType: contentType,
+          originalName,
+        });
+        res.status(201).json(saved);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to store uploaded media file.',
+        });
+      }
+    });
+  });
+
+  app.post('/api/media/sign', requireAppAuth, (req, res) => {
+    try {
+      const rawList = Array.isArray((req.body as { filenames?: unknown })?.filenames)
+        ? ((req.body as { filenames: unknown[] }).filenames.slice(0, 50) as unknown[])
+        : [];
+      const urls: Record<string, string> = {};
+      const protectedMode = isPasswordProtected();
+      for (const item of rawList) {
+        const name = typeof item === 'string' ? item.trim() : '';
+        if (!isValidMediaFilename(name)) continue;
+        if (!protectedMode) {
+          urls[name] = `/api/media/${name}`;
+        } else {
+          const { msig, mexp } = issueMediaSignature(name);
+          urls[name] = `/api/media/${name}?msig=${encodeURIComponent(msig)}&mexp=${encodeURIComponent(mexp)}`;
+        }
+      }
+      res.json({ urls });
+    } catch {
+      res.status(400).json({ error: 'Unable to sign media URLs.' });
+    }
+  });
+
+  app.get('/api/media/:filename', (req, res) => {
+    try {
+      const filename = String(req.params.filename || '').trim();
+      if (!isValidMediaFilename(filename)) {
+        res.status(404).json({ error: 'Media file not found.' });
+        return;
+      }
+
+      if (isPasswordProtected()) {
+        const bearerOk = verifySessionToken(extractBearerToken(req));
+        const sigOk = verifyMediaSignature(filename, req.query.msig, req.query.mexp);
+        if (!bearerOk && !sigOk) {
+          res.status(401).json({ error: 'Authentication required to view workspace media.' });
+          return;
+        }
+      }
+
+      const { filePath, mimeType } = resolveMediaFilePath(filename);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader(
+        'Cache-Control',
+        isPasswordProtected() ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      );
+      res.sendFile(filePath);
+    } catch {
+      res.status(404).json({ error: 'Media file not found.' });
     }
   });
 
