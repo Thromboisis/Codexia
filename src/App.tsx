@@ -1412,30 +1412,29 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex cx-canvas">
-      {(sidebarDesktopOpen || sidebarMobileOpen) && (
-        <Sidebar
-          workspaceName={profile?.workspaceName || 'Codexia'}
-          passwordProtected={passwordProtected}
-          pages={pages}
-          activePageId={activePageId}
-          mobileOpen={sidebarMobileOpen}
-          desktopWidth={effectiveLeftSidebarWidth}
-          isResizing={resizingSide === 'left'}
-          onStartResizeDesktop={handleStartResizeLeft}
-          onAdjustDesktopWidth={handleAdjustLeftWidth}
-          onResetDesktopWidth={() => setLeftSidebarWidth(DEFAULT_LEFT_SIDEBAR_WIDTH)}
-          onCloseMobile={() => setSidebarMobileOpen(false)}
-          onSelectPage={navigateToPage}
-          onCreatePage={(parentId, kind) => {
-            void handleCreatePage(parentId, kind);
-          }}
-          onDeletePage={handleDeletePage}
-          onMovePage={handleMovePage}
-          onOpenImport={() => setImportModalOpen(true)}
-          onOpenSettings={() => setSettingsModalOpen(true)}
-          onLockWorkspace={handleLockWorkspace}
-        />
-      )}
+      <Sidebar
+        workspaceName={profile?.workspaceName || 'Codexia'}
+        passwordProtected={passwordProtected}
+        pages={pages}
+        activePageId={activePageId}
+        desktopOpen={sidebarDesktopOpen}
+        mobileOpen={sidebarMobileOpen}
+        desktopWidth={effectiveLeftSidebarWidth}
+        isResizing={resizingSide === 'left'}
+        onStartResizeDesktop={handleStartResizeLeft}
+        onAdjustDesktopWidth={handleAdjustLeftWidth}
+        onResetDesktopWidth={() => setLeftSidebarWidth(DEFAULT_LEFT_SIDEBAR_WIDTH)}
+        onCloseMobile={() => setSidebarMobileOpen(false)}
+        onSelectPage={navigateToPage}
+        onCreatePage={(parentId, kind) => {
+          void handleCreatePage(parentId, kind);
+        }}
+        onDeletePage={handleDeletePage}
+        onMovePage={handleMovePage}
+        onOpenImport={() => setImportModalOpen(true)}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onLockWorkspace={handleLockWorkspace}
+      />
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         <header className="cx-app-header h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
@@ -1784,17 +1783,21 @@ export default function App() {
         }}
       />
 
-      {!aiPanelOpen && (
-        <button
-          type="button"
-          onClick={() => setAiPanelOpen(true)}
-          className="fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full cx-accent-btn text-xs font-semibold shadow-lg min-h-[46px]"
-          aria-label="Open AI Co-Writer"
-        >
-          <Sparkles className="w-4 h-4" />
-          <span>AI Co-Writer</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => setAiPanelOpen(true)}
+        aria-hidden={aiPanelOpen}
+        tabIndex={aiPanelOpen ? -1 : 0}
+        className={`fixed bottom-5 right-5 z-30 xl:hidden inline-flex items-center gap-2 px-4 py-3 rounded-full cx-accent-btn text-xs font-semibold shadow-lg min-h-[46px] transition-[opacity,transform] duration-200 ease-in-out motion-reduce:transition-none ${
+          aiPanelOpen
+            ? 'opacity-0 translate-y-2 scale-95 pointer-events-none'
+            : 'opacity-100 translate-y-0 scale-100 pointer-events-auto'
+        }`}
+        aria-label="Open AI Co-Writer"
+      >
+        <Sparkles className="w-4 h-4" />
+        <span>AI Co-Writer</span>
+      </button>
 
       <RevisionHistoryModal
         open={historyModalOpen}

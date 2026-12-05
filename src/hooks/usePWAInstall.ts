@@ -66,11 +66,22 @@ function ensureGlobalListeners() {
   }
 }
 
+function detectIsNonSafariIOS(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (!detectIsIOS()) return false;
+  const ua = window.navigator.userAgent || '';
+  return /EdgiOS|CriOS|FxiOS|OPiOS/i.test(ua);
+}
+
 export function usePWAInstall() {
   ensureGlobalListeners();
 
   const [, setTick] = useState(0);
   const [isIOS] = useState<boolean>(() => detectIsIOS());
+  const [isNonSafariIOS] = useState<boolean>(() => detectIsNonSafariIOS());
+  const [isSecureContext] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true
+  );
 
   useEffect(() => {
     const forceUpdate = () => setTick((t) => t + 1);
@@ -101,6 +112,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(sharedDeferredPrompt) && !sharedInstalled,
     isInstalled: sharedInstalled,
     isIOS,
+    isNonSafariIOS,
+    isSecureContext,
     install,
   };
 }

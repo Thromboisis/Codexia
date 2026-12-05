@@ -26,6 +26,7 @@ interface SidebarProps {
   passwordProtected: boolean;
   pages: WikiPage[];
   activePageId: string | null;
+  desktopOpen: boolean;
   mobileOpen: boolean;
   desktopWidth: number;
   isResizing?: boolean;
@@ -47,6 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   passwordProtected,
   pages,
   activePageId,
+  desktopOpen,
   mobileOpen,
   desktopWidth,
   isResizing = false,
@@ -429,65 +431,90 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      <aside
-        style={{ width: `${desktopWidth}px` }}
-        className="hidden lg:block relative shrink-0 h-full"
+      <div
+        aria-hidden={!desktopOpen}
+        inert={!desktopOpen ? true : undefined}
+        style={{ '--sidebar-width': `${desktopWidth}px` } as React.CSSProperties}
+        className={`hidden lg:block relative shrink-0 h-full overflow-hidden motion-reduce:transition-none ${
+          isResizing
+            ? 'transition-none'
+            : 'transition-[width,opacity] duration-300 ease-in-out'
+        } ${
+          desktopOpen
+            ? 'w-[var(--sidebar-width)] opacity-100 pointer-events-auto'
+            : 'w-0 opacity-0 pointer-events-none'
+        }`}
       >
-        {sidebarContent}
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize navigation sidebar width"
-          aria-valuemin={210}
-          aria-valuemax={520}
-          aria-valuenow={desktopWidth}
-          tabIndex={0}
-          onPointerDown={onStartResizeDesktop}
-          onDoubleClick={onResetDesktopWidth}
-          onKeyDown={(e) => {
-            const step = e.shiftKey ? 40 : 16;
-            if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              onAdjustDesktopWidth(step);
-            } else if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              onAdjustDesktopWidth(-step);
-            } else if (e.key === 'Home') {
-              e.preventDefault();
-              onResetDesktopWidth();
-            }
-          }}
-          title="Drag to resize · Double-click to reset"
-          className="hidden lg:flex group absolute top-0 bottom-0 -right-1 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-center focus:outline-none"
+        <aside
+          style={{ width: `${desktopWidth}px` }}
+          className={`relative h-full motion-reduce:transition-none ${
+            isResizing ? 'transition-none' : 'transition-transform duration-300 ease-in-out'
+          } ${desktopOpen ? 'translate-x-0' : '-translate-x-full'}`}
         >
+          {sidebarContent}
           <div
-            className={`w-[2px] h-full transition-colors ${
-              isResizing
-                ? 'bg-[var(--cx-accent)]'
-                : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
-            }`}
-          />
-          <div
-            className={`absolute top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
-              isResizing
-                ? 'bg-[var(--cx-accent)] opacity-100'
-                : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
-            }`}
-          />
-        </div>
-      </aside>
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize navigation sidebar width"
+            aria-valuemin={210}
+            aria-valuemax={520}
+            aria-valuenow={desktopWidth}
+            tabIndex={desktopOpen ? 0 : -1}
+            onPointerDown={onStartResizeDesktop}
+            onDoubleClick={onResetDesktopWidth}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 40 : 16;
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                onAdjustDesktopWidth(step);
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                onAdjustDesktopWidth(-step);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                onResetDesktopWidth();
+              }
+            }}
+            title="Drag to resize · Double-click to reset"
+            className="hidden lg:flex group absolute top-0 bottom-0 right-0 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-end focus:outline-none"
+          >
+            <div
+              className={`w-[2px] h-full transition-colors ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)]'
+                  : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
+              }`}
+            />
+            <div
+              className={`absolute right-0 top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)] opacity-100'
+                  : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+              }`}
+            />
+          </div>
+        </aside>
+      </div>
 
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
-            onClick={onCloseMobile}
-          />
-          <aside className="relative z-10 w-[84vw] max-w-[320px] h-full shadow-2xl">
-            {sidebarContent}
-          </aside>
-        </div>
-      )}
+      <div
+        aria-hidden={!mobileOpen}
+        inert={!mobileOpen ? true : undefined}
+        className={`fixed inset-0 z-50 lg:hidden flex transition-opacity duration-300 ease-in-out motion-reduce:transition-none ${
+          mobileOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+          onClick={onCloseMobile}
+        />
+        <aside
+          className={`relative z-10 w-[84vw] max-w-[320px] h-full shadow-2xl transition-transform duration-300 ease-in-out motion-reduce:transition-none ${
+            mobileOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {sidebarContent}
+        </aside>
+      </div>
     </>
   );
 };

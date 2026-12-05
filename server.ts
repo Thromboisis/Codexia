@@ -957,6 +957,7 @@ export async function startCodexiaServer(
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
           } else if (filePath.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache');

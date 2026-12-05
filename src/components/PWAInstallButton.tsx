@@ -7,7 +7,8 @@ interface PWAInstallButtonProps {
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, isNonSafariIOS, isSecureContext, install } =
+    usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [installing, setInstalling] = useState(false);
 
@@ -31,6 +32,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
               Codexia is running in standalone app mode on this device.
             </p>
           </div>
+        </div>
+      );
+    }
+
+    if (!isSecureContext) {
+      return (
+        <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs">
+          <div className="font-semibold cx-heading">HTTPS Required for App Installation</div>
+          <p className="text-[11px] cx-muted mt-0.5 leading-relaxed">
+            Browsers (including Edge and Chrome on mobile) only allow installing PWAs over{' '}
+            <strong className="cx-heading">HTTPS</strong> or <code className="font-mono">localhost</code>.
+            When connecting from a phone over a local <code className="font-mono">http://</code> LAN
+            address, expose Codexia over HTTPS (for example via Tailscale Serve, Cloudflare Tunnel, or
+            an HTTPS reverse proxy) to enable installation.
+          </p>
         </div>
       );
     }
@@ -63,7 +79,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           <div className="min-w-0">
             <div className="text-xs font-semibold cx-heading">Add Codexia to Home Screen</div>
             <p className="text-[11px] cx-muted mt-0.5">
-              In Safari, tap <strong>Share</strong> then choose <strong>Add to Home Screen</strong>.
+              {isNonSafariIOS ? (
+                <>
+                  On iPhone/iPad, open this URL in <strong className="cx-heading">Safari</strong>,
+                  tap <strong className="cx-heading">Share</strong>, and choose{' '}
+                  <strong className="cx-heading">Add to Home Screen</strong>.
+                </>
+              ) : (
+                <>
+                  In Safari, tap <strong className="cx-heading">Share</strong> then choose{' '}
+                  <strong className="cx-heading">Add to Home Screen</strong>.
+                </>
+              )}
             </p>
           </div>
           <button
@@ -76,7 +103,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           </button>
 
           {showIOSGuide && (
-            <IOSInstallModal onClose={() => setShowIOSGuide(false)} />
+            <IOSInstallModal isNonSafariIOS={isNonSafariIOS} onClose={() => setShowIOSGuide(false)} />
           )}
         </div>
       );
@@ -129,7 +156,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
           <span className="hidden sm:inline">Install</span>
         </button>
 
-        {showIOSGuide && <IOSInstallModal onClose={() => setShowIOSGuide(false)} />}
+        {showIOSGuide && (
+          <IOSInstallModal isNonSafariIOS={isNonSafariIOS} onClose={() => setShowIOSGuide(false)} />
+        )}
       </>
     );
   }
@@ -137,7 +166,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
   return null;
 };
 
-const IOSInstallModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+const IOSInstallModal: React.FC<{ isNonSafariIOS: boolean; onClose: () => void }> = ({
+  isNonSafariIOS,
+  onClose,
+}) => (
   <div
     className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
     onClick={onClose}
@@ -164,6 +196,12 @@ const IOSInstallModal: React.FC<{ onClose: () => void }> = ({ onClose }) => (
       </div>
 
       <ol className="mt-3 space-y-2.5 text-xs cx-muted leading-relaxed list-decimal list-inside">
+        {isNonSafariIOS && (
+          <li>
+            Open this address in <strong className="cx-heading">Safari</strong> (iOS only permits
+            installing web apps from Safari).
+          </li>
+        )}
         <li>
           Tap the{' '}
           <span className="inline-flex items-center gap-1 font-semibold cx-heading">

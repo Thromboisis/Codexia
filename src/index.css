@@ -199,10 +199,54 @@ html[data-theme="tavern"] {
     scroll-behavior: smooth;
     background-color: var(--cx-bg);
     color: var(--cx-text);
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   .dark body {
     letter-spacing: 0.005em;
+  }
+
+  /* Subtle, slim, theme-aware scrollbars that blend into dark and light surfaces */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--cx-muted) 22%, transparent) transparent;
+  }
+
+  *:hover,
+  *:focus-within {
+    scrollbar-color: color-mix(in srgb, var(--cx-muted) 36%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--cx-muted) 18%, transparent);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    transition: background-color 180ms ease;
+  }
+
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--cx-muted) 32%, transparent);
+  }
+
+  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in srgb, var(--cx-muted) 54%, transparent);
   }
 }
 

@@ -12,13 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        useCredentials: true,
         manifest: {
           id: '/',
           name: 'Codexia — Worldbuilding Wiki & AI Co-Writer',
@@ -28,8 +22,11 @@ export default defineConfig(() => {
           theme_color: '#0d1117',
           background_color: '#0d1117',
           display: 'standalone',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
+          categories: ['productivity', 'utilities'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -51,9 +48,11 @@ export default defineConfig(() => {
             },
           ],
         },
+        includeManifestIcons: false,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
           runtimeCaching: [
             {
@@ -88,7 +87,8 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
+          navigateFallback: 'index.html',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

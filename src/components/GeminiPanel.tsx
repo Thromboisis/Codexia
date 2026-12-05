@@ -548,57 +548,72 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     }
   };
 
-  if (!open) return null;
-
   return (
     <>
-      <div className="fixed inset-0 bg-slate-950/45 z-40 xl:hidden" onClick={onClose} />
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 bg-slate-950/45 z-40 xl:hidden transition-opacity duration-300 ease-in-out motion-reduce:transition-none ${
+          open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+        onClick={onClose}
+      />
 
-      <aside
+      <div
+        aria-hidden={!open}
+        inert={!open ? true : undefined}
         style={{ '--ai-panel-width': `${desktopWidth}px` } as React.CSSProperties}
-        className="fixed right-0 top-0 bottom-0 z-50 w-[92vw] max-w-[420px] xl:relative xl:z-auto xl:w-[var(--ai-panel-width)] xl:max-w-none shrink-0 h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none"
+        className={`fixed inset-y-0 right-0 z-50 w-[92vw] max-w-[420px] h-full xl:relative xl:inset-auto xl:z-auto xl:max-w-none xl:shrink-0 xl:overflow-hidden xl:translate-x-0 motion-reduce:transition-none ${
+          isResizing
+            ? 'transition-none'
+            : 'transition-[transform,width,opacity] duration-300 ease-in-out'
+        } ${
+          open
+            ? 'translate-x-0 opacity-100 pointer-events-auto xl:w-[var(--ai-panel-width)]'
+            : 'translate-x-full opacity-0 pointer-events-none xl:w-0'
+        }`}
       >
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize AI Co-Writer panel width"
-          aria-valuemin={300}
-          aria-valuemax={680}
-          aria-valuenow={desktopWidth}
-          tabIndex={0}
-          onPointerDown={onStartResizeDesktop}
-          onDoubleClick={onResetDesktopWidth}
-          onKeyDown={(e) => {
-            const step = e.shiftKey ? 40 : 16;
-            if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              onAdjustDesktopWidth(step);
-            } else if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              onAdjustDesktopWidth(-step);
-            } else if (e.key === 'Home') {
-              e.preventDefault();
-              onResetDesktopWidth();
-            }
-          }}
-          title="Drag to resize · Double-click to reset"
-          className="hidden xl:flex group absolute top-0 bottom-0 -left-1 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-center focus:outline-none"
-        >
+        <aside className="relative w-full xl:w-[var(--ai-panel-width)] h-full flex flex-col bg-[#f6f8fa] dark:bg-[#161b22] border-l border-slate-200 dark:border-slate-800/90 shadow-2xl xl:shadow-none">
           <div
-            className={`w-[2px] h-full transition-colors ${
-              isResizing
-                ? 'bg-[var(--cx-accent)]'
-                : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
-            }`}
-          />
-          <div
-            className={`absolute top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
-              isResizing
-                ? 'bg-[var(--cx-accent)] opacity-100'
-                : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
-            }`}
-          />
-        </div>
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize AI Co-Writer panel width"
+            aria-valuemin={300}
+            aria-valuemax={680}
+            aria-valuenow={desktopWidth}
+            tabIndex={open ? 0 : -1}
+            onPointerDown={onStartResizeDesktop}
+            onDoubleClick={onResetDesktopWidth}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 40 : 16;
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                onAdjustDesktopWidth(step);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                onAdjustDesktopWidth(-step);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                onResetDesktopWidth();
+              }
+            }}
+            title="Drag to resize · Double-click to reset"
+            className="hidden xl:flex group absolute top-0 bottom-0 left-0 w-2.5 z-30 cursor-col-resize select-none touch-none items-center justify-start focus:outline-none"
+          >
+            <div
+              className={`w-[2px] h-full transition-colors ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)]'
+                  : 'bg-transparent group-hover:bg-[var(--cx-accent)]/60 group-focus-visible:bg-[var(--cx-accent)]'
+              }`}
+            />
+            <div
+              className={`absolute left-0 top-1/2 -translate-y-1/2 w-1 h-8 rounded-full transition-opacity ${
+                isResizing
+                  ? 'bg-[var(--cx-accent)] opacity-100'
+                  : 'bg-[var(--cx-accent)]/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
+              }`}
+            />
+          </div>
 
         {/* Header */}
         <div className="cx-ai-hdr px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -1526,7 +1541,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         </form>
         </>
         )}
-      </aside>
+        </aside>
+      </div>
     </>
   );
 };
