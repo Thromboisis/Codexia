@@ -55,6 +55,7 @@ import {
   MessageSquareQuote,
   Minus,
   Plus,
+  Redo2,
   RotateCcw,
   Rows3,
   SlidersHorizontal,
@@ -66,6 +67,7 @@ import {
   Table as TableIcon,
   Trash2,
   Underline as UnderlineIcon,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -1291,8 +1293,33 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
           ref={ribbonRef}
           className="cx-editor-ribbon sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
         >
-        {/* Row 1: Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
+        {/* Row 1: Undo/Redo, Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
         <div className="flex flex-wrap items-center gap-1 text-xs">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().undo().run()}
+            disabled={!editor.can().undo()}
+            className={`${ribbonBtnClass(false)} disabled:opacity-35 disabled:pointer-events-none`}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => editor.chain().focus().redo().run()}
+            disabled={!editor.can().redo()}
+            className={`${ribbonBtnClass(false)} disabled:opacity-35 disabled:pointer-events-none`}
+            title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-5 bg-[var(--cx-border)] mx-0.5" />
+
           {/* Style Defaults Dropdown (MS Word-like Normal, Heading 1-4, Quote, Callout, Code) */}
           <div className="relative">
             <button
@@ -2239,17 +2266,31 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
         {/* Inline "Ask AI" Rewrite / Draft-at-Cursor Bar + Diff Preview (stays visible under sticky ribbon) */}
         {inlinePromptOpen && inlineSelectionRange && (
-          <div className="rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold cx-heading">
-                <Sparkles className="w-4 h-4 text-[var(--cx-accent)]" />
+          <div className="relative rounded-xl border border-[var(--cx-accent)]/45 cx-surface p-4 shadow-md max-h-[65vh] overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setInlinePromptOpen(false);
+                setInlineHistoryOpen(false);
+                setDiffPreview(null);
+                setInlineError(null);
+              }}
+              className="absolute top-3 right-3 z-10 p-1.5 rounded-md cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              aria-label="Close inline AI panel"
+              title="Close"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pr-8">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold cx-heading min-w-0">
+                <Sparkles className="w-4 h-4 text-[var(--cx-accent)] shrink-0" />
                 <span>Ask AI — Inline Co-Writer</span>
                 <span className="text-xs font-normal cx-muted">
                   · {inlineSelectionRange.mode === 'cursor' ? 'Inserting at cursor' : 'Rewriting selection'} ·{' '}
                   {useFullWikiContext ? 'Local contextual search active' : 'Current page only'}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 max-w-full">
                 <button
                   type="button"
                   onClick={() => setInlineHistoryOpen((v) => !v)}
@@ -2264,7 +2305,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                   <span>History</span>
                 </button>
                 {availableAiModels.length > 0 && onChangeAiModel && (
-                  <label className="inline-flex items-center gap-1.5 text-xs cx-muted">
+                  <label className="inline-flex items-center gap-1.5 text-xs cx-muted min-w-0 max-w-full">
                     <Cpu className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
                     <span className="sr-only">AI Model</span>
                     <select
@@ -2272,7 +2313,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                       onChange={(e) => onChangeAiModel(e.target.value ? e.target.value : null)}
                       disabled={inlineLoading}
                       aria-label="Select AI model for inline co-writer"
-                      className="max-w-[210px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
+                      className="max-w-[180px] sm:max-w-[210px] px-2 py-1 text-xs font-medium rounded-lg border cx-border cx-canvas cx-heading focus:outline-none focus:ring-2 focus:ring-[var(--cx-accent)]"
                     >
                       <option value="">Server Default ({defaultAiModelDisplay})</option>
                       {availableAiModels.map((m) => (
@@ -2283,19 +2324,6 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                     </select>
                   </label>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInlinePromptOpen(false);
-                    setInlineHistoryOpen(false);
-                    setDiffPreview(null);
-                    setInlineError(null);
-                  }}
-                  className="p-1.5 rounded-md cx-muted hover:bg-black/5 dark:hover:bg-white/10"
-                  aria-label="Close inline AI panel"
-                >
-                  <X className="w-4 h-4" />
-                </button>
               </div>
             </div>
 
