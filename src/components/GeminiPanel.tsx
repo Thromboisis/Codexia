@@ -156,7 +156,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
 
   const [creatingForMsgId, setCreatingForMsgId] = useState<string | null>(null);
   const [newPageTitle, setNewPageTitle] = useState('');
-  const [newPageIcon, setNewPageIcon] = useState('📜');
+  const [newPageIcon, setNewPageIcon] = useState('📄');
   const [newPageParentId, setNewPageParentId] = useState('');
   const [creatingBusy, setCreatingBusy] = useState(false);
 
@@ -520,7 +520,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
     setConfirmReplaceMsgId(null);
     setCreatingForMsgId(msg.id);
     setNewPageTitle(extractSuggestedTitleFromMarkdown(msg.content));
-    setNewPageIcon('📜');
+    setNewPageIcon('📄');
     if (currentPage) {
       setNewPageParentId(
         currentPage.kind === 'collection' ? currentPage.id : currentPage.parentId || ''
@@ -538,7 +538,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
       const html = markdownToRichHtml(msg.content, allPages, color);
       await onCreatePageFromAi({
         title: newPageTitle.trim(),
-        icon: newPageIcon.trim() || '📜',
+        icon: newPageIcon.trim() || '📄',
         parentId: newPageParentId,
         contentHtml: html,
       });

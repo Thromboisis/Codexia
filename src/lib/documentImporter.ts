@@ -34,11 +34,11 @@ const EXTENSION_MAP: Record<string, SupportedImportFormat> = {
 };
 
 const FORMAT_DEFAULT_ICON: Record<SupportedImportFormat, string> = {
-  docx: '📝',
-  md: '📑',
+  docx: '📄',
+  md: '📄',
   txt: '📄',
-  html: '🌐',
-  rtf: '📜',
+  html: '📄',
+  rtf: '📄',
 };
 
 function getFileExtension(fileName: string): string {
