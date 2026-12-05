@@ -22,7 +22,7 @@ export interface ContextualSourceMatch {
   icon: string;
   path: string;
   score: number;
-  reason: 'current-page' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
+  reason: 'current-page' | 'pinned-context' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
 }
 
 export interface ContextualRetrievalResult {
@@ -66,9 +66,66 @@ function isBroadAuditQuery(query: string): boolean {
   );
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Resolves explicit [[Page Title]] or @Page Title references inside a user prompt/instruction
+ * to actual wiki page IDs (longest title matched first so multi-word titles work reliably).
+ */
+export function resolveMentionedPageIds(
+  text: string,
+  allPages: WikiPage[],
+  excludePageId?: string | null
+): string[] {
+  const source = (text || '').trim();
+  if (!source || allPages.length === 0) return [];
+
+  const matchedIds: string[] = [];
+  const seen = new Set<string>();
+  const byLowerTitle = new Map<string, WikiPage>();
+  for (const p of allPages) {
+    if (excludePageId && p.id === excludePageId) continue;
+    const clean = p.title.trim().toLowerCase();
+    if (clean && !byLowerTitle.has(clean)) {
+      byLowerTitle.set(clean, p);
+    }
+  }
+
+  // 1. Explicit [[Page Title]] bracket syntax
+  const bracketMatches = source.matchAll(/\[\[([^\]]{1,200})\]\]/g);
+  for (const match of bracketMatches) {
+    const raw = match[1].trim().toLowerCase();
+    const found = byLowerTitle.get(raw);
+    if (found && !seen.has(found.id)) {
+      seen.add(found.id);
+      matchedIds.push(found.id);
+    }
+  }
+
+  // 2. Explicit @Page Title mentions (longest titles first)
+  if (source.includes('@')) {
+    const sorted = [...allPages]
+      .filter((p) => (!excludePageId || p.id !== excludePageId) && p.title.trim().length >= 2)
+      .sort((a, b) => b.title.trim().length - a.title.trim().length);
+    for (const page of sorted) {
+      if (seen.has(page.id)) continue;
+      const cleanTitle = page.title.trim();
+      const pattern = new RegExp(`(^|\\s)@${escapeRegex(cleanTitle)}(?=$|[\\s.,;:!?)\\]"'])`, 'i');
+      if (pattern.test(source)) {
+        seen.add(page.id);
+        matchedIds.push(page.id);
+      }
+    }
+  }
+
+  return matchedIds.slice(0, 5);
+}
+
 /**
  * Summary-First Context Builder for the Two-Step AI Lookup Workflow.
- * Pass 1 sends only the currently open page + compact summarized index of the wiki.
+ * Pass 1 sends only the currently open page + any pinned reference pages + compact summarized index.
  * Pass 2 (after user approval in Ask-First mode or auto-fetch) adds full text ONLY for requested pages.
  */
 export function buildSummaryFirstContext(params: {
@@ -76,6 +133,7 @@ export function buildSummaryFirstContext(params: {
   allPages: WikiPage[];
   loreIndex: LoreIndexFile;
   useFullWikiContext: boolean;
+  pinnedContextPageIds?: string[];
   requestedFullPageIds?: string[];
   maxFullPageChars?: number;
   maxTotalFullChars?: number;
@@ -85,8 +143,9 @@ export function buildSummaryFirstContext(params: {
     allPages,
     loreIndex,
     useFullWikiContext,
+    pinnedContextPageIds = [],
     requestedFullPageIds = [],
-    maxFullPageChars = 5000,
+    maxFullPageChars = 5500,
     maxTotalFullChars = 18000,
   } = params;
 
@@ -95,33 +154,66 @@ export function buildSummaryFirstContext(params: {
   const currentPage = currentPageId ? byId.get(currentPageId) : undefined;
   const matchedSources: ContextualSourceMatch[] = [];
 
+  const uniquePinned = Array.from(new Set(pinnedContextPageIds))
+    .filter((id) => id && id !== currentPageId && byId.has(id))
+    .slice(0, 5);
+  const pinnedSet = new Set(uniquePinned);
+
   if (!useFullWikiContext) {
-    if (!currentPage) {
-      return {
-        contextBlock: '',
-        matchedSources: [],
-        totalPagesInWiki: allPages.length,
-        estimatedCharsSent: 0,
-        fullWikiChars,
-      };
+    const parts: string[] = [];
+    if (currentPage) {
+      const content = (currentPage.plainText || '').slice(0, 8000);
+      const currentPath = getWikiPathString(currentPage.id, byId);
+      parts.push(
+        `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`
+      );
+      matchedSources.push({
+        id: currentPage.id,
+        title: currentPage.title,
+        icon: currentPage.icon,
+        path: currentPath,
+        score: 100,
+        reason: 'current-page',
+      });
     }
-    const content = (currentPage.plainText || '').slice(0, 8000);
-    const currentPath = getWikiPathString(currentPage.id, byId);
-    const block = `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`;
-    return {
-      contextBlock: block,
-      matchedSources: [
-        {
-          id: currentPage.id,
-          title: currentPage.title,
-          icon: currentPage.icon,
-          path: currentPath,
+
+    if (uniquePinned.length > 0) {
+      let remainingPinnedBudget = 16000;
+      const pinnedBlocks: string[] = [];
+      for (const pageId of uniquePinned) {
+        if (remainingPinnedBudget <= 200) break;
+        const page = byId.get(pageId);
+        if (!page) continue;
+        const pagePath = getWikiPathString(page.id, byId);
+        const rawText = (page.plainText || '').trim();
+        const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
+        const body = rawText
+          ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
+          : '(Empty page)';
+        pinnedBlocks.push(`--- [${page.id}] ${pagePath} ---\n${body}`);
+        remainingPinnedBudget -= take;
+        matchedSources.push({
+          id: page.id,
+          title: page.title,
+          icon: page.icon,
+          path: pagePath,
           score: 100,
-          reason: 'current-page',
-        },
-      ],
+          reason: 'pinned-context',
+        });
+      }
+      if (pinnedBlocks.length > 0) {
+        parts.push(
+          `=== PINNED REFERENCE & GUIDELINE PAGES (FOLLOW & APPLY THESE AS INSTRUCTED) ===\n${pinnedBlocks.join('\n\n')}`
+        );
+      }
+    }
+
+    const contextBlock = parts.join('\n\n');
+    return {
+      contextBlock,
+      matchedSources,
       totalPagesInWiki: allPages.length,
-      estimatedCharsSent: block.length,
+      estimatedCharsSent: contextBlock.length,
       fullWikiChars,
     };
   }
@@ -135,7 +227,12 @@ export function buildSummaryFirstContext(params: {
       entry?.keywords && entry.keywords.length > 0
         ? ` | Tags: ${entry.keywords.slice(0, 5).join(', ')}`
         : '';
-    const marker = page.id === currentPageId ? ' (OPEN NOW — FULL TEXT BELOW)' : '';
+    const marker =
+      page.id === currentPageId
+        ? ' (OPEN NOW — FULL TEXT BELOW)'
+        : pinnedSet.has(page.id)
+          ? ' (PINNED REFERENCE — FULL TEXT BELOW)'
+          : '';
     return `- [${page.id}] ${pagePath}${marker}: ${summaryText}${kwSuffix}`;
   });
 
@@ -160,9 +257,43 @@ export function buildSummaryFirstContext(params: {
     });
   }
 
+  // 2b. Always include full text of any explicitly pinned reference / guideline pages
+  if (uniquePinned.length > 0) {
+    let remainingPinnedBudget = 16000;
+    const pinnedBlocks: string[] = [];
+
+    for (const pageId of uniquePinned) {
+      if (remainingPinnedBudget <= 200) break;
+      const page = byId.get(pageId);
+      if (!page) continue;
+      const pagePath = getWikiPathString(page.id, byId);
+      const rawText = (page.plainText || '').trim();
+      const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
+      const body = rawText
+        ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
+        : '(Empty page)';
+      pinnedBlocks.push(`--- [${page.id}] ${pagePath} ---\n${body}`);
+      remainingPinnedBudget -= take;
+      matchedSources.push({
+        id: page.id,
+        title: page.title,
+        icon: page.icon,
+        path: pagePath,
+        score: 100,
+        reason: 'pinned-context',
+      });
+    }
+
+    if (pinnedBlocks.length > 0) {
+      parts.push(
+        `=== PINNED REFERENCE & GUIDELINE PAGES (FOLLOW & APPLY THESE AS INSTRUCTED) ===\n${pinnedBlocks.join('\n\n')}`
+      );
+    }
+  }
+
   // 3. Include full text ONLY for explicitly approved / AI-requested pages (Pass 2)
   const uniqueRequested = Array.from(new Set(requestedFullPageIds))
-    .filter((id) => id && id !== currentPageId && byId.has(id))
+    .filter((id) => id && id !== currentPageId && !pinnedSet.has(id) && byId.has(id))
     .slice(0, 5);
 
   if (uniqueRequested.length > 0) {
@@ -312,6 +443,7 @@ export function buildLocalContextualWikiContext(params: {
   allPages: WikiPage[];
   loreIndex?: LoreIndexFile;
   useContextualWikiSearch: boolean;
+  pinnedContextPageIds?: string[];
   maxPages?: number;
   maxContextChars?: number;
 }): ContextualRetrievalResult {
@@ -322,6 +454,7 @@ export function buildLocalContextualWikiContext(params: {
     allPages,
     loreIndex,
     useContextualWikiSearch,
+    pinnedContextPageIds = [],
     maxPages = 6,
     maxContextChars = 14000,
   } = params;
@@ -330,31 +463,66 @@ export function buildLocalContextualWikiContext(params: {
   const fullWikiChars = allPages.reduce((sum, p) => sum + (p.plainText?.length || 0), 0);
   const currentPage = currentPageId ? byId.get(currentPageId) : undefined;
 
-  if (!useContextualWikiSearch) {
-    if (!currentPage) {
-      return {
-        contextBlock: '',
-        matchedSources: [],
-        totalPagesInWiki: allPages.length,
-        estimatedCharsSent: 0,
-        fullWikiChars,
-      };
+  const uniquePinned = Array.from(new Set(pinnedContextPageIds))
+    .filter((id) => id && id !== currentPageId && byId.has(id))
+    .slice(0, 5);
+  const pinnedSet = new Set(uniquePinned);
+
+  const pinnedBlocks: string[] = [];
+  const pinnedSources: ContextualSourceMatch[] = [];
+  if (uniquePinned.length > 0) {
+    let remainingPinnedBudget = 16000;
+    for (const pageId of uniquePinned) {
+      if (remainingPinnedBudget <= 200) break;
+      const p = byId.get(pageId);
+      if (!p) continue;
+      const pagePath = getWikiPathString(p.id, byId);
+      const rawText = (p.plainText || '').trim();
+      const take = Math.min(rawText.length, 6500, remainingPinnedBudget);
+      const snippet = rawText
+        ? rawText.slice(0, take) + (rawText.length > take ? '…' : '')
+        : '(Empty page)';
+      pinnedBlocks.push(`--- [${pagePath}] ---\n${snippet}`);
+      remainingPinnedBudget -= take;
+      pinnedSources.push({
+        id: p.id,
+        title: p.title,
+        icon: p.icon,
+        path: pagePath,
+        score: 100,
+        reason: 'pinned-context',
+      });
     }
-    const content = (currentPage.plainText || '').slice(0, 8000);
-    const currentPath = getWikiPathString(currentPage.id, byId);
-    const block = `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`;
+  }
+
+  if (!useContextualWikiSearch) {
+    const parts: string[] = [];
+    const matchedSources: ContextualSourceMatch[] = [];
+    if (currentPage) {
+      const content = (currentPage.plainText || '').slice(0, 8000);
+      const currentPath = getWikiPathString(currentPage.id, byId);
+      parts.push(
+        `=== CURRENTLY OPEN PAGE ===\nPath: ${currentPath}\nContent:\n${content || '(Empty page)'}`
+      );
+      matchedSources.push({
+        id: currentPage.id,
+        title: currentPage.title,
+        icon: currentPage.icon,
+        path: currentPath,
+        score: 100,
+        reason: 'current-page',
+      });
+    }
+    if (pinnedBlocks.length > 0) {
+      parts.push(
+        `=== PINNED REFERENCE & GUIDELINE PAGES (FOLLOW & APPLY THESE GUIDELINES/FACTS STRICTLY) ===\n${pinnedBlocks.join('\n\n')}`
+      );
+      matchedSources.push(...pinnedSources);
+    }
+    const block = parts.join('\n\n');
     return {
       contextBlock: block,
-      matchedSources: [
-        {
-          id: currentPage.id,
-          title: currentPage.title,
-          icon: currentPage.icon,
-          path: currentPath,
-          score: 100,
-          reason: 'current-page',
-        },
-      ],
+      matchedSources,
       totalPagesInWiki: allPages.length,
       estimatedCharsSent: block.length,
       fullWikiChars,
@@ -490,7 +658,7 @@ export function buildLocalContextualWikiContext(params: {
       const meta = scores.get(doc.page.id) || { score: 0, reason: 'direct-match' as const };
       return { doc, score: meta.score, reason: meta.reason };
     })
-    .filter((item) => (item.doc.page.plainText || '').trim().length > 0)
+    .filter((item) => !pinnedSet.has(item.doc.page.id) && (item.doc.page.plainText || '').trim().length > 0)
     .sort((a, bItem) => bItem.score - a.score || bItem.doc.page.updatedAt - a.doc.page.updatedAt);
 
   const selected = ranked
@@ -500,7 +668,7 @@ export function buildLocalContextualWikiContext(params: {
   let remainingBudget = effectiveBudget;
   const perPageCap = broadAudit ? 1800 : 3200;
   const excerptBlocks: string[] = [];
-  const matchedSources: ContextualSourceMatch[] = [];
+  const matchedSources: ContextualSourceMatch[] = [...pinnedSources];
 
   for (const item of selected) {
     if (remainingBudget <= 200) break;
@@ -522,9 +690,14 @@ export function buildLocalContextualWikiContext(params: {
   const parts = [
     `=== SUMMARIZED WIKI DIRECTORY INDEX (${allPages.length} total pages — use exact [[Page Title]] links when referencing them) ===\n${indexLines}`,
   ];
+  if (pinnedBlocks.length > 0) {
+    parts.push(
+      `=== PINNED REFERENCE & GUIDELINE PAGES (FOLLOW & APPLY THESE GUIDELINES/FACTS STRICTLY) ===\n${pinnedBlocks.join('\n\n')}`
+    );
+  }
   if (excerptBlocks.length > 0) {
     parts.push(
-      `=== RELEVANT WIKI ARTICLES (Selected via local contextual search: ${matchedSources.length} of ${allPages.length} pages) ===\n${excerptBlocks.join('\n\n')}`
+      `=== RELEVANT WIKI ARTICLES (Selected via local contextual search: ${excerptBlocks.length} of ${allPages.length} pages) ===\n${excerptBlocks.join('\n\n')}`
     );
   }
 

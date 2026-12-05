@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Rows3,
   Save,
   Trash2,
   X,
@@ -19,11 +20,13 @@ import {
 import { getThemeLabel } from '../lib/themeUtils';
 import {
   isHexColorDark,
+  UI_DENSITY_OPTIONS,
   WIKI_THEMES,
   type CustomThemeColors,
   type CustomThemeDefinition,
   type PageRevision,
   type ThemeId,
+  type UiDensity,
   type WikiPage,
 } from '../types/wiki';
 
@@ -284,6 +287,8 @@ const CUSTOM_THEME_STARTERS: Array<{ label: string; colors: CustomThemeColors }>
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
+  density: UiDensity;
+  onSelectDensity: (density: UiDensity) => void;
   theme: ThemeId;
   serverDefaultTheme: ThemeId;
   hasCustomTheme: boolean;
@@ -298,6 +303,54 @@ interface SettingsModalProps {
   }) => void;
   onDeleteLocalCustomTheme: (themeId: string) => void;
 }
+
+const DensityMiniPreview: React.FC<{ mode: UiDensity }> = ({ mode }) => {
+  const rows = mode === 'comfortable' ? 2 : mode === 'cozy' ? 3 : 4;
+  return (
+    <div
+      className="w-11 h-8 rounded-md border cx-border cx-canvas overflow-hidden flex shrink-0"
+      aria-hidden="true"
+    >
+      <div
+        className={`w-3.5 h-full border-r cx-border cx-surface flex flex-col justify-center ${
+          mode === 'comfortable' ? 'gap-1 px-0.5' : mode === 'cozy' ? 'gap-[3px] px-0.5' : 'gap-[2px] px-0.5'
+        }`}
+      >
+        {Array.from({ length: rows }).map((_, i) => (
+          <div
+            key={i}
+            className={`w-full rounded-full ${
+              i === 0 ? 'bg-[var(--cx-accent)]' : 'bg-[var(--cx-muted)]/45'
+            } ${mode === 'compact' ? 'h-[2px]' : 'h-[2.5px]'}`}
+          />
+        ))}
+      </div>
+      <div
+        className={`flex-1 flex flex-col justify-center ${
+          mode === 'comfortable'
+            ? 'p-1.5 gap-1'
+            : mode === 'cozy'
+              ? 'p-1 gap-[3px]'
+              : 'p-1 gap-[2px]'
+        }`}
+      >
+        <div
+          className={`rounded-full bg-[var(--cx-heading)]/80 ${
+            mode === 'compact' ? 'h-[2.5px] w-4' : 'h-[3px] w-4'
+          }`}
+        />
+        {Array.from({ length: rows }).map((_, i) => (
+          <div
+            key={i}
+            className={`rounded-full bg-[var(--cx-muted)]/40 ${
+              mode === 'compact' ? 'h-[2px]' : 'h-[2.5px]'
+            } ${i === rows - 1 ? 'w-4/5' : 'w-full'}`}
+          />
+        ))}
+      </div>
+    </div>
+  );
+};
 
 const ThemeMiniSwatch: React.FC<{ colors: CustomThemeColors }> = ({ colors }) => (
   <div
@@ -329,6 +382,8 @@ const ThemeMiniSwatch: React.FC<{ colors: CustomThemeColors }> = ({ colors }) =>
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onClose,
+  density,
+  onSelectDensity,
   theme,
   serverDefaultTheme,
   hasCustomTheme,
@@ -443,7 +498,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <GripHorizontal className="w-4 h-4 cx-muted shrink-0" />
             <h2 className="text-sm font-semibold cx-heading truncate">
-              Interface Theme Settings
+              Interface &amp; Layout Settings
             </h2>
             <span className="hidden sm:inline text-[11px] cx-muted">· Drag to move</span>
           </div>
@@ -451,15 +506,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             type="button"
             onClick={onClose}
             className="p-2 rounded-lg cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10"
-            aria-label="Close theme settings"
+            aria-label="Close settings"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-6">
-          {/* 1. Theme Selection (Cached per browser, falls back to server default) */}
-          <section className="space-y-3">
+          {/* 1. Workspace Compactness / UI Density */}
+          <section className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
+                <Rows3 className="w-4 h-4 text-[var(--cx-accent)]" />
+                <span>UI Compactness</span>
+              </div>
+              <span className="text-[11px] cx-muted">Saved in this browser</span>
+            </div>
+
+            <p className="text-xs cx-muted leading-relaxed">
+              Adjust padding, toolbar height, and sidebar tree density across the workspace without
+              changing your page typography.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {UI_DENSITY_OPTIONS.map((option) => {
+                const isSelected = density === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => onSelectDensity(option.id)}
+                    aria-pressed={isSelected}
+                    className={`text-left p-2.5 rounded-xl border transition-all flex items-start gap-2.5 ${
+                      isSelected
+                        ? 'border-[var(--cx-accent)] ring-2 ring-[var(--cx-accent)]/25 cx-surface'
+                        : 'cx-border hover:border-[var(--cx-accent)]/60'
+                    }`}
+                  >
+                    <DensityMiniPreview mode={option.id} />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold cx-heading truncate">
+                          {option.label}
+                        </span>
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-[var(--cx-accent)] shrink-0" />
+                        )}
+                      </div>
+                      <p className="text-[11px] cx-muted mt-0.5 leading-snug">
+                        {option.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 2. Theme Selection (Cached per browser, falls back to server default) */}
+          <section className="pt-5 border-t cx-border space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
                 <Palette className="w-4 h-4 text-[var(--cx-accent)]" />

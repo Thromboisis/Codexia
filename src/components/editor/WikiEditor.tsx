@@ -102,6 +102,7 @@ import {
   getBacklinks,
   markdownToRichHtml,
 } from '../../lib/wikiUtils';
+import { ContextPagesSelector } from '../ContextPagesSelector';
 import {
   TABLE_HEADER_PRESETS,
   type ActiveAiConfigInfo,
@@ -126,6 +127,8 @@ interface WikiEditorProps {
   editable: boolean;
   collaborator: CollaboratorIdentity;
   useFullWikiContext: boolean;
+  pinnedContextPageIds?: string[];
+  onChangePinnedContextPageIds?: (ids: string[]) => void;
   aiModel?: string;
   aiInfo?: ActiveAiConfigInfo | null;
   selectedAiModel?: string | null;
@@ -284,6 +287,8 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
     editable,
     collaborator,
     useFullWikiContext,
+    pinnedContextPageIds = [],
+    onChangePinnedContextPageIds,
     aiModel,
     aiInfo,
     selectedAiModel,
@@ -979,6 +984,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
         instruction: promptToRun,
         currentPage: page,
         useFullWikiContext,
+        contextPageIds: pinnedContextPageIds,
         model: effectiveAiModel,
       });
       const headerColor = detectRequestedHeaderColor(promptToRun);
@@ -1138,7 +1144,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
   };
 
   const ribbonBtnClass = (active: boolean) =>
-    `inline-flex items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[30px] px-1.5 ${
+    `cx-ribbon-btn inline-flex items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[30px] px-1.5 ${
       active
         ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
         : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1153,7 +1159,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       {editable && (
         <div
           ref={ribbonRef}
-          className="sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
+          className="cx-editor-ribbon sticky top-2 z-20 px-3 py-2 mb-6 rounded-xl border cx-border cx-canvas shadow-sm space-y-1.5"
         >
         {/* Row 1: Style Defaults, Typography, Inline Formatting, Colors, Alignment */}
         <div className="flex flex-wrap items-center gap-1 text-xs">
@@ -1163,7 +1169,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'style' ? null : 'style'))}
-              className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] whitespace-nowrap"
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] whitespace-nowrap"
               title="Text style defaults (Normal, Heading 1–4, Quote, Callout, Code)"
             >
               <span className="truncate font-medium">{activeStyleLabel}</span>
@@ -1255,7 +1261,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'font' ? null : 'font'))}
-              className="inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] max-w-[132px] whitespace-nowrap"
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[104px] max-w-[132px] whitespace-nowrap"
               title="Font family"
             >
               <span className="truncate">{activeFontLabel}</span>
@@ -1306,7 +1312,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'size' ? null : 'size'))}
-              className="inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[58px] whitespace-nowrap font-mono tabular-nums"
+              className="cx-ribbon-btn inline-flex items-center justify-between gap-1 px-2 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors min-h-[30px] min-w-[58px] whitespace-nowrap font-mono tabular-nums"
               title="Font size"
             >
               <span>{activeFontSizeLabel}</span>
@@ -1420,7 +1426,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'color' ? null : 'color'))}
-              className={`inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+              className={`cx-ribbon-btn inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
                 openRibbonMenu === 'color' || Boolean(activeTextColor)
                   ? 'bg-[var(--cx-accent)]/12 cx-heading'
                   : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1494,7 +1500,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'highlight' ? null : 'highlight'))}
-              className={`inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
+              className={`cx-ribbon-btn inline-flex flex-col items-center justify-center rounded-md transition-colors shrink-0 min-h-[30px] min-w-[32px] px-1.5 ${
                 openRibbonMenu === 'highlight' || Boolean(activeHighlightColor)
                   ? 'bg-[var(--cx-accent)]/12 cx-heading'
                   : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1654,7 +1660,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpenRibbonMenu((m) => (m === 'spacing' ? null : 'spacing'))}
-              className={`inline-flex items-center gap-0.5 rounded-md transition-colors shrink-0 min-h-[30px] px-1.5 ${
+              className={`cx-ribbon-btn inline-flex items-center gap-0.5 rounded-md transition-colors shrink-0 min-h-[30px] px-1.5 ${
                 openRibbonMenu === 'spacing' || Boolean(activeLineHeight || activeParagraphSpacing)
                   ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)] font-semibold'
                   : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1779,7 +1785,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => openInlineAskGemini()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cx-accent-btn transition-opacity whitespace-nowrap shrink-0 min-h-[30px] mr-0.5"
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold cx-accent-btn transition-opacity whitespace-nowrap shrink-0 min-h-[30px] mr-0.5"
             title="Ask AI inline (rewrites highlighted text or drafts at your cursor)"
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -1801,7 +1807,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
                 })
                 .run()
             }
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Callout Box"
           >
             <MessageSquareQuote className="w-3.5 h-3.5" />
@@ -1817,7 +1823,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               setInTable(true);
               setActiveHeaderBg('#1a73e8');
             }}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Styled Table"
           >
             <TableIcon className="w-3.5 h-3.5" />
@@ -1828,7 +1834,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().toggleBulletList().run()}
-            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+            className={`cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
               editor.isActive('bulletList')
                 ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
                 : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1843,7 +1849,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().toggleOrderedList().run()}
-            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
+            className={`cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] ${
               editor.isActive('orderedList')
                 ? 'bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
                 : 'cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10'
@@ -1858,7 +1864,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().setHorizontalRule().run()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium cx-muted hover:text-[var(--cx-heading)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Divider"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -1869,7 +1875,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => editor.chain().focus().insertContent('[[').run()}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+            className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2 py-1 rounded-md font-medium text-[var(--cx-link)] hover:bg-[var(--cx-link-hover-bg)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
             title="Insert Internal Wiki Link"
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -1881,7 +1887,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={onOpenStyleManager}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
+              className="cx-ribbon-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border cx-border cx-surface cx-heading hover:border-[var(--cx-accent)] transition-colors whitespace-nowrap shrink-0 min-h-[30px]"
               title="Customize page typography styles or switch reusable style collections"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--cx-accent)]" />
@@ -1893,7 +1899,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
         {/* Contextual Rich Table Toolbar (appears whenever cursor is inside a table) */}
         {inTable && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 shadow-xs px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          <div className="cx-table-bar rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-[#161b22]/95 shadow-xs px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
           {/* Row controls */}
           <div className="flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-slate-700">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1 hidden sm:inline">
@@ -1902,7 +1908,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().addRowBefore().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
               title="Add row above"
             >
               <ArrowUp className="w-3.5 h-3.5" />
@@ -1911,7 +1917,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().addRowAfter().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
               title="Add row below"
             >
               <ArrowDown className="w-3.5 h-3.5" />
@@ -1920,7 +1926,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().deleteRow().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
               title="Delete row"
             >
               <Rows3 className="w-3.5 h-3.5" />
@@ -1936,7 +1942,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().addColumnBefore().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
               title="Add column left"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -1945,7 +1951,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().addColumnAfter().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 min-h-[34px]"
               title="Add column right"
             >
               <ArrowRight className="w-3.5 h-3.5" />
@@ -1954,7 +1960,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().deleteColumn().run()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 min-h-[34px]"
               title="Delete column"
             >
               <Columns3 className="w-3.5 h-3.5" />
@@ -2005,7 +2011,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onClick={() => editor.chain().focus().mergeCells().run()}
               disabled={!editor.can().mergeCells()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
               title="Merge selected cells"
             >
               <Merge className="w-3.5 h-3.5" />
@@ -2015,7 +2021,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               type="button"
               onClick={() => editor.chain().focus().splitCell().run()}
               disabled={!editor.can().splitCell()}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+              className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 min-h-[34px] whitespace-nowrap"
               title="Split merged cell"
             >
               <Split className="w-3.5 h-3.5" />
@@ -2028,7 +2034,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().setTextAlign('left').run()}
-              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
                 editor.isActive({ textAlign: 'left' })
                   ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -2040,7 +2046,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().setTextAlign('center').run()}
-              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
                 editor.isActive({ textAlign: 'center' })
                   ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -2052,7 +2058,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             <button
               type="button"
               onClick={() => editor.chain().focus().setTextAlign('right').run()}
-              className={`p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
+              className={`cx-table-bar-btn p-1.5 rounded-md min-h-[34px] min-w-[34px] flex items-center justify-center ${
                 editor.isActive({ textAlign: 'right' })
                   ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -2070,7 +2076,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
               editor.chain().focus().deleteTable().run();
               setInTable(false);
             }}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 min-h-[34px] whitespace-nowrap"
+            className="cx-table-bar-btn inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 min-h-[34px] whitespace-nowrap"
             title="Delete entire table"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -2358,12 +2364,25 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
             ) : !diffPreview ? (
               <>
                 {inlineSelectionRange.mode === 'selection' ? (
-                  <div className="text-xs cx-muted mb-2.5 line-clamp-2 italic">
+                  <div className="text-xs cx-muted mb-2 line-clamp-2 italic">
                     Selected: “{inlineSelectionRange.text}”
                   </div>
                 ) : (
-                  <div className="text-xs cx-muted mb-2.5">
+                  <div className="text-xs cx-muted mb-2">
                     Describe what to draft—it will be inserted directly at your cursor position.
+                  </div>
+                )}
+
+                {onChangePinnedContextPageIds && (
+                  <div className="mb-2.5">
+                    <ContextPagesSelector
+                      allPages={allPages}
+                      currentPageId={page.id}
+                      selectedPageIds={pinnedContextPageIds}
+                      onChangeSelectedIds={onChangePinnedContextPageIds}
+                      disabled={inlineLoading}
+                      compact
+                    />
                   </div>
                 )}
 
@@ -2464,8 +2483,10 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
 
                 {diffPreview.matchedSources && diffPreview.matchedSources.length > 0 && (
                   <div className="text-[11px] cx-muted">
-                    Context matched:{' '}
-                    {diffPreview.matchedSources.map((s) => s.title).join(' · ')}
+                    Context used:{' '}
+                    {diffPreview.matchedSources
+                      .map((s) => (s.reason === 'pinned-context' ? `${s.title} (pinned)` : s.title))
+                      .join(' · ')}
                   </div>
                 )}
 
@@ -2722,7 +2743,7 @@ export const WikiEditor = forwardRef<WikiEditorHandle, WikiEditorProps>(function
       )}
 
       {/* Backlinks Section at Bottom of Every Page (styled with Page Sheet variables) */}
-      <section className="mt-14 pt-6 border-t border-[var(--page-border)]">
+      <section className="cx-backlinks-section mt-14 pt-6 border-t border-[var(--page-border)]">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-xs font-semibold codexia-page-meta flex items-center gap-1.5">
             <Link2 className="w-3.5 h-3.5" />

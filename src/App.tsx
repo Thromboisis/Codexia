@@ -76,14 +76,17 @@ import {
   type PageRevision,
   type PageStyleSet,
   type ThemeId,
+  type UiDensity,
   type WikiPage,
   type WorkspaceProfile,
 } from './types/wiki';
 
 const THEME_STORAGE_KEY = 'codexia_theme_v2';
+const UI_DENSITY_STORAGE_KEY = 'codexia_ui_density_v1';
 const LOCAL_CUSTOM_THEMES_KEY = 'codexia_custom_themes_v1';
 const LOOKUP_MODE_STORAGE_KEY = 'codexia_lookup_mode_v1';
 const AI_MODEL_STORAGE_KEY = 'codexia_ai_model_v1';
+const PINNED_CONTEXT_PAGES_PREFIX = 'codexia_pinned_context_pages_v1:';
 const LEFT_SIDEBAR_WIDTH_KEY = 'codexia_left_sidebar_width_v1';
 const RIGHT_PANEL_WIDTH_KEY = 'codexia_right_panel_width_v1';
 
@@ -119,6 +122,18 @@ function getCachedUserTheme(): ThemeId | null {
     // ignore storage restrictions
   }
   return null;
+}
+
+function getCachedUiDensity(): UiDensity {
+  try {
+    const saved = localStorage.getItem(UI_DENSITY_STORAGE_KEY)?.trim();
+    if (saved === 'comfortable' || saved === 'cozy' || saved === 'compact') {
+      return saved;
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return 'comfortable';
 }
 
 function getCachedLocalCustomThemes(): CustomThemeDefinition[] {
@@ -160,6 +175,20 @@ function getInitialLookupMode(): AiLookupMode {
   return 'ask-first';
 }
 
+function readPinnedContextPages(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${PINNED_CONTEXT_PAGES_PREFIX}${key || 'default'}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [serverDefaultTheme, setServerDefaultTheme] = useState<ThemeId>('dark');
   const [serverCustomThemes, setServerCustomThemes] = useState<CustomThemeDefinition[]>([]);
@@ -167,6 +196,7 @@ export default function App() {
     getCachedLocalCustomThemes
   );
   const [userTheme, setUserTheme] = useState<ThemeId | null>(getCachedUserTheme);
+  const [density, setDensity] = useState<UiDensity>(getCachedUiDensity);
 
   const allCustomThemes = useMemo(
     () => [...serverCustomThemes, ...localCustomThemes],
@@ -228,6 +258,7 @@ export default function App() {
   const [useFullWikiContext, setUseFullWikiContext] = useState(true);
   const [lookupMode, setLookupMode] = useState<AiLookupMode>(getInitialLookupMode);
   const [selectedAiModel, setSelectedAiModel] = useState<string | null>(getCachedAiModel);
+  const [pinnedContextPageIds, setPinnedContextPageIds] = useState<string[]>([]);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
@@ -423,6 +454,20 @@ export default function App() {
     applyThemeToDocument(theme, allCustomThemes);
   }, [theme, allCustomThemes]);
 
+  // Sync UI density attribute on <html>
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+  }, [density]);
+
+  const handleSelectDensity = useCallback((nextDensity: UiDensity) => {
+    setDensity(nextDensity);
+    try {
+      localStorage.setItem(UI_DENSITY_STORAGE_KEY, nextDensity);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleSelectTheme = useCallback((nextTheme: ThemeId) => {
     setUserTheme(nextTheme);
     try {
@@ -501,6 +546,28 @@ export default function App() {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    setPinnedContextPageIds(readPinnedContextPages(projectKey));
+  }, [projectKey]);
+
+  const handleChangePinnedContextPageIds = useCallback(
+    (nextIds: string[]) => {
+      const cleaned = Array.from(
+        new Set(nextIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+      ).slice(0, 5);
+      setPinnedContextPageIds(cleaned);
+      try {
+        localStorage.setItem(
+          `${PINNED_CONTEXT_PAGES_PREFIX}${projectKey || 'default'}`,
+          JSON.stringify(cleaned)
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [projectKey]
+  );
 
   const navigateToPage = useCallback((pageId: string) => {
     if (!pageId) return;
@@ -1363,12 +1430,12 @@ export default function App() {
       )}
 
       <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
-        <header className="h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
+        <header className="cx-app-header h-14 shrink-0 px-3 sm:px-5 border-b cx-header flex items-center justify-between gap-4">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarMobileOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
+              className="cx-header-icon-btn lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
@@ -1377,7 +1444,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarDesktopOpen((v) => !v)}
-              className="hidden lg:flex p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[38px] min-w-[38px] items-center justify-center shrink-0"
+              className="cx-header-icon-btn hidden lg:flex p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[38px] min-w-[38px] items-center justify-center shrink-0"
               title={sidebarDesktopOpen ? 'Collapse sidebar' : 'Expand sidebar'}
               aria-label={sidebarDesktopOpen ? 'Collapse sidebar' : 'Expand sidebar'}
             >
@@ -1394,7 +1461,7 @@ export default function App() {
                 type="button"
                 onClick={handleGoBack}
                 disabled={!prevHistoryPage?.page}
-                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
                 title={
                   prevHistoryPage?.page
                     ? `Back to ${prevHistoryPage.page.title}`
@@ -1408,7 +1475,7 @@ export default function App() {
                 type="button"
                 onClick={handleGoForward}
                 disabled={!nextHistoryPage?.page}
-                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
+                className="cx-header-icon-btn p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 disabled:hover:bg-transparent transition-colors min-h-[36px] min-w-[36px] flex items-center justify-center"
                 title={
                   nextHistoryPage?.page
                     ? `Forward to ${nextHistoryPage.page.title}`
@@ -1458,7 +1525,7 @@ export default function App() {
               type="button"
               onClick={() => (isEditing ? exitEditMode() : enterEditMode())}
               disabled={!activePage}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-40 ${
+              className={`cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 min-h-[38px] disabled:opacity-40 ${
                 isEditing
                   ? 'border-[var(--cx-accent)] bg-[var(--cx-accent)]/15 text-[var(--cx-accent)]'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1486,7 +1553,7 @@ export default function App() {
               type="button"
               onClick={() => setHistoryModalOpen(true)}
               disabled={!activePage}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+              className="cx-header-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
               title="View page revision history"
             >
               <History className="w-3.5 h-3.5" />
@@ -1496,7 +1563,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAiPanelOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+              className={`cx-header-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
                 aiPanelOpen
                   ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                   : 'bg-[#1a73e8] hover:bg-[#155ec2] text-white'
@@ -1521,14 +1588,14 @@ export default function App() {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8">
+        <main className="cx-main-scroll flex-1 overflow-y-auto px-3 sm:px-6 lg:px-10 py-6 sm:py-8">
           {activePage ? (
             <div className="max-w-4xl mx-auto pb-24">
               <article
                 style={pageStyleVars}
                 className="codexia-page-sheet rounded-2xl border shadow-sm px-5 sm:px-9 pt-6 sm:pt-8 pb-10 transition-colors"
               >
-                <div className="mb-6">
+                <div className="cx-page-header mb-6">
                   <div className="flex items-start gap-3">
                     <div className="relative shrink-0">
                       {isEditing ? (
@@ -1536,7 +1603,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setEmojiPickerOpen((v) => !v)}
-                            className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
+                            className="cx-page-icon-box w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] hover:border-[var(--cx-accent)] flex items-center justify-center text-2xl transition-colors"
                             title="Change page icon"
                             aria-label="Change page emoji icon"
                           >
@@ -1552,7 +1619,7 @@ export default function App() {
                         </>
                       ) : (
                         <div
-                          className="w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] flex items-center justify-center text-2xl select-none"
+                          className="cx-page-icon-box w-12 h-12 rounded-xl border border-[var(--page-border)] bg-[var(--page-callout-bg)] flex items-center justify-center text-2xl select-none"
                           aria-hidden="true"
                         >
                           {activePage.icon || '📄'}
@@ -1573,10 +1640,10 @@ export default function App() {
                           }}
                           onChange={(e) => handleTitleChange(e.target.value)}
                           placeholder="Untitled Page"
-                          className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
+                          className="cx-page-title-size w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight bg-transparent border-none outline-none"
                         />
                       ) : (
-                        <h1 className="w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight break-words">
+                        <h1 className="cx-page-title-size w-full codexia-page-title text-3xl sm:text-4xl font-semibold tracking-tight break-words">
                           {activePage.title || 'Untitled Page'}
                         </h1>
                       )}
@@ -1625,6 +1692,8 @@ export default function App() {
                   editable={isEditing}
                   collaborator={collaborator}
                   useFullWikiContext={useFullWikiContext}
+                  pinnedContextPageIds={pinnedContextPageIds}
+                  onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
                   aiModel={
                     (selectedAiModel && aiInfo?.availableModels?.some((m) => m.id === selectedAiModel)
                       ? selectedAiModel
@@ -1685,6 +1754,8 @@ export default function App() {
         onChangeModel={handleChangeAiModel}
         useFullWikiContext={useFullWikiContext}
         onToggleFullWikiContext={setUseFullWikiContext}
+        pinnedContextPageIds={pinnedContextPageIds}
+        onChangePinnedContextPageIds={handleChangePinnedContextPageIds}
         lookupMode={lookupMode}
         onChangeLookupMode={handleChangeLookupMode}
         onNavigatePage={navigateToPage}
@@ -1727,6 +1798,8 @@ export default function App() {
       <SettingsModal
         open={settingsModalOpen}
         onClose={() => setSettingsModalOpen(false)}
+        density={density}
+        onSelectDensity={handleSelectDensity}
         theme={theme}
         serverDefaultTheme={serverDefaultTheme}
         hasCustomTheme={effectiveUserTheme !== null}

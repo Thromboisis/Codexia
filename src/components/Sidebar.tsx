@@ -161,8 +161,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             setDraggedId(null);
             setDropTarget(null);
           }}
-          style={{ paddingLeft: `${8 + Math.min(depth, 6) * 14}px` }}
-          className={`group relative flex items-center gap-1 pr-2 py-1.5 rounded-lg text-sm transition-colors cursor-pointer min-h-[38px] ${
+          style={{ paddingLeft: `calc(8px + ${Math.min(depth, 6)} * var(--cx-tree-indent, 14px))` }}
+          className={`cx-tree-row group relative flex items-center gap-1 pr-2 py-1.5 rounded-lg text-sm transition-colors cursor-pointer min-h-[38px] ${
             isActive
               ? 'bg-[#1a73e8]/12 dark:bg-[#1a73e8]/20 text-[#1a73e8] dark:text-blue-400 font-semibold'
               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
@@ -211,7 +211,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           <span className="text-sm shrink-0 leading-none">{page.icon || '📄'}</span>
-          <span className="flex-1 truncate text-[13.5px]">{page.title}</span>
+          <span className="cx-tree-row-title flex-1 truncate text-[13.5px]">{page.title}</span>
 
           <div
             className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0"
@@ -267,7 +267,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const sidebarContent = (
     <div className="flex flex-col h-full cx-sidebar border-r cx-border">
       {/* Workspace Header */}
-      <div className="px-4 py-3.5 flex items-center justify-between gap-2 border-b cx-border">
+      <div className="cx-sidebar-hdr px-4 py-3.5 flex items-center justify-between gap-2 border-b cx-border">
         <div className="flex items-center gap-2 min-w-0">
           <BookOpen className="w-4 h-4 text-[var(--cx-accent)] shrink-0" />
           <span className="font-display font-semibold text-base cx-heading truncate">
@@ -285,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Fast Full-Text Search Bar */}
-      <div className="px-3 pt-3 pb-2">
+      <div className="cx-sidebar-search px-3 pt-3 pb-2">
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -293,7 +293,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search all lore…"
-            className="w-full pl-8 pr-7 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
+            className="cx-sidebar-search-input w-full pl-8 pr-7 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0d1117] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1a73e8]"
           />
           {searchQuery && (
             <button
@@ -309,7 +309,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Tree or Search Results */}
-      <div className="flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
+      <div className="cx-sidebar-list flex-1 overflow-y-auto px-2 py-1 space-y-0.5">
         {searchQuery.trim() ? (
           <div className="space-y-1 px-1">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1.5 py-1 font-mono tabular-nums">
@@ -382,12 +382,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Bottom Creation & Settings Controls */}
-      <div className="p-2.5 border-t cx-border">
+      <div className="cx-sidebar-footer p-2.5 border-t cx-border">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => onCreatePage('', 'collection')}
-            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas hover:opacity-90 transition-colors min-h-[38px] whitespace-nowrap"
+            className="cx-sidebar-footer-btn flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border cx-border cx-canvas hover:opacity-90 transition-colors min-h-[38px] whitespace-nowrap"
             title="New Collection"
           >
             <FolderPlus className="w-3.5 h-3.5 shrink-0" />
@@ -396,7 +396,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => onCreatePage(activePageId || '', 'page')}
-            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-lg cx-accent-btn transition-colors min-h-[38px] whitespace-nowrap"
+            className="cx-sidebar-footer-btn flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-lg cx-accent-btn transition-colors min-h-[38px] whitespace-nowrap"
             title="New Page"
           >
             <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
@@ -406,7 +406,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={onLockWorkspace}
-              className="shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
+              className="cx-sidebar-footer-btn shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
               title="Lock workspace"
               aria-label="Lock workspace"
             >
@@ -416,9 +416,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
-            title="Theme Settings"
-            aria-label="Open theme settings"
+            className="cx-sidebar-footer-btn shrink-0 p-2 rounded-lg border cx-border cx-canvas opacity-85 hover:opacity-100 hover:border-[var(--cx-accent)] transition-colors min-h-[38px] min-w-[36px] flex items-center justify-center"
+            title="Interface & Layout Settings"
+            aria-label="Open interface and layout settings"
           >
             <Settings className="w-4 h-4" />
           </button>

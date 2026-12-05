@@ -17,6 +17,7 @@ import {
   buildLocalContextualWikiContext,
   buildSummaryFirstContext,
   parseAiLookupRequest,
+  resolveMentionedPageIds,
 } from './server/contextualSearch';
 import {
   getActiveEnvFilePath,
@@ -541,6 +542,7 @@ export async function startCodexiaServer(
       'Help the author brainstorm, expand lore, build structured tables, draft full wiki pages, and keep continuity consistent.',
       'Guidelines:',
       '- Review the provided Summarized Wiki Lore Index and any full articles carefully before drafting so names, factions, realms, dates, and mechanics stay consistent. Explicitly flag any lore contradictions if the request conflicts with existing articles.',
+      '- Whenever PINNED REFERENCE & GUIDELINE PAGES are provided (such as writing style guides, tone rules, or reference lore), strictly follow and apply those guidelines and details in your response.',
       '- Reference existing wiki pages using exact [[Page Title]] double-bracket syntax whenever you mention them so the author can insert live clickable links.',
       '- Format responses in clean Markdown (##/### headings, bullet lists, > callout blockquotes, and GitHub-Flavored Markdown tables whenever comparison tables, stat blocks, or timelines fit).',
       '- When the author asks you to reformat, restructure, or apply heading styles across the currently open page, output ONLY the complete updated page content in clean Markdown (with no conversational intro or outro) so they can apply it directly with "Replace Current Page".',
@@ -551,18 +553,18 @@ export async function startCodexiaServer(
       lines.push(
         '',
         'TWO-STEP ON-DEMAND LOOKUP PROTOCOL:',
-        '- You currently have the FULL TEXT of the currently open page (if any) and compact SUMMARIES of all other wiki pages.',
-        '- If the summaries and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
+        '- You currently have the FULL TEXT of the currently open page (if any), any PINNED REFERENCE PAGES, and compact SUMMARIES of all other wiki pages.',
+        '- If the summaries, pinned reference pages, and open page are sufficient to give an accurate, helpful answer, respond normally right away.',
         '- ONLY if you genuinely need the full text of 1 to 5 specific other pages from the index (for exact quotes, table numbers, detailed faction/character rules, or deep continuity checking), respond with NOTHING ELSE except this exact XML+JSON block:',
         '<codexia_lookup>',
         '{"pages": ["exact-page-id-or-title"], "reason": "One concise sentence explaining what detail you want to check in these full pages."}',
         '</codexia_lookup>',
-        '- Never request the page marked "(OPEN NOW — FULL TEXT BELOW)" because you already have it.',
+        '- Never request pages marked "(OPEN NOW — FULL TEXT BELOW)" or "(PINNED REFERENCE — FULL TEXT BELOW)" because you already have them.',
         '- Do not include prose before or after <codexia_lookup> when requesting pages.'
       );
     } else if (params.strictSummaryOnly) {
       lines.push(
-        '- The author chose to answer using only the summarized index and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
+        '- The author chose to answer using only the summarized index, pinned reference pages, and open page. Do NOT output <codexia_lookup>. Give your best complete answer directly.'
       );
     } else {
       lines.push(
@@ -585,6 +587,7 @@ export async function startCodexiaServer(
         useFullWikiContext,
         lookupMode,
         approvedPageIds,
+        contextPageIds,
         skipLookup,
         model: requestedModel,
       } = req.body as {
@@ -593,6 +596,7 @@ export async function startCodexiaServer(
         useFullWikiContext?: boolean;
         lookupMode?: 'ask-first' | 'auto';
         approvedPageIds?: string[];
+        contextPageIds?: string[];
         skipLookup?: boolean;
         model?: string;
       };
@@ -615,10 +619,22 @@ export async function startCodexiaServer(
         content: String(m.content || '').slice(0, 16000),
       }));
 
+      const latestUserContent =
+        [...trimmedMessages].reverse().find((m) => m.role === 'user')?.content || '';
+      const mentionedPageIds = resolveMentionedPageIds(latestUserContent, pages, currentPageId);
+      const explicitPinnedIds = Array.isArray(contextPageIds)
+        ? contextPageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const pinnedContextPageIds = Array.from(new Set([...explicitPinnedIds, ...mentionedPageIds])).slice(
+        0,
+        5
+      );
+      const pinnedSet = new Set(pinnedContextPageIds);
+
       const aiInfo = getActiveAiInfo();
       const effectiveModel = sanitizeModelId(requestedModel) || aiInfo.model;
       const hasApprovedSelection = Array.isArray(approvedPageIds) && approvedPageIds.length > 0;
-      const otherPagesExist = pages.some((p) => p.id !== currentPageId);
+      const otherPagesExist = pages.some((p) => p.id !== currentPageId && !pinnedSet.has(p.id));
       const allowPass1Lookup =
         Boolean(useFullWikiContext) && otherPagesExist && !hasApprovedSelection && !skipLookup;
 
@@ -628,6 +644,7 @@ export async function startCodexiaServer(
         allPages: pages,
         loreIndex,
         useFullWikiContext: Boolean(useFullWikiContext),
+        pinnedContextPageIds,
         requestedFullPageIds: hasApprovedSelection ? approvedPageIds : [],
       });
 
@@ -644,14 +661,20 @@ export async function startCodexiaServer(
       });
 
       if (allowPass1Lookup) {
-        const lookupRequest = parseAiLookupRequest({
+        const rawLookupRequest = parseAiLookupRequest({
           rawReply: firstReply,
           allPages: pages,
           currentPageId,
           loreIndex,
         });
+        const lookupRequest = rawLookupRequest
+          ? {
+              ...rawLookupRequest,
+              pages: rawLookupRequest.pages.filter((p) => !pinnedSet.has(p.id)),
+            }
+          : null;
 
-        if (lookupRequest) {
+        if (lookupRequest && lookupRequest.pages.length > 0) {
           // Ask-First Mode (default): pause and let the author approve/uncheck requested pages
           if (effectiveLookupMode === 'ask-first') {
             res.json({
@@ -675,6 +698,7 @@ export async function startCodexiaServer(
             allPages: pages,
             loreIndex,
             useFullWikiContext: true,
+            pinnedContextPageIds,
             requestedFullPageIds: requestedIds,
           });
           const pass2System = buildChatSystemInstruction({
@@ -734,6 +758,7 @@ export async function startCodexiaServer(
         currentPageId,
         currentPageTitle,
         useFullWikiContext,
+        contextPageIds,
         model: requestedModel,
       } = req.body as {
         selectedText?: string;
@@ -742,6 +767,7 @@ export async function startCodexiaServer(
         currentPageId?: string | null;
         currentPageTitle?: string;
         useFullWikiContext?: boolean;
+        contextPageIds?: string[];
         model?: string;
       };
 
@@ -761,12 +787,22 @@ export async function startCodexiaServer(
       }
       const { dataDir, pages } = loaded;
       const { index: loreIndex } = syncLocalLoreIndex(pages, dataDir);
+      const mentionedPageIds = resolveMentionedPageIds(instruction, pages, currentPageId);
+      const explicitPinnedIds = Array.isArray(contextPageIds)
+        ? contextPageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
+      const pinnedContextPageIds = Array.from(new Set([...explicitPinnedIds, ...mentionedPageIds])).slice(
+        0,
+        5
+      );
+
       const retrieval = buildLocalContextualWikiContext({
         query: `${instruction} ${(trimmedSelection || trimmedSurrounding).slice(0, 600)}`,
         currentPageId,
         allPages: pages,
         loreIndex,
         useContextualWikiSearch: Boolean(useFullWikiContext),
+        pinnedContextPageIds,
         maxPages: 5,
         maxContextChars: 11000,
       });
@@ -781,6 +817,7 @@ export async function startCodexiaServer(
         isDraftAtCursor
           ? '- Output ONLY the finished Markdown content to insert at the cursor. Do NOT include conversational filler, greetings, or explanations before or after the content.'
           : '- Output ONLY the finished replacement content in clean Markdown. Do NOT include conversational filler, greetings, or explanations before or after the content.',
+        '- Whenever PINNED REFERENCE & GUIDELINE PAGES are provided (such as writing style guides, tone rules, or reference lore), strictly follow and apply those guidelines when rephrasing, rewriting, or drafting.',
         '- If the user asks for a table (e.g., comparison table, blue-header table, stat table), output a clean GitHub-Flavored Markdown table with clear headers.',
         '- Preserve consistency with the provided relevant wiki articles and use [[Page Title]] links when referencing existing pages.',
         retrieval.contextBlock ? `\n${retrieval.contextBlock}` : '',

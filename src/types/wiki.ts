@@ -2,6 +2,31 @@ export type PageKind = 'collection' | 'page';
 export type BuiltInThemeId = 'light' | 'parchment' | 'sage' | 'dark' | 'midnight' | 'tavern';
 export type ThemeId = string;
 export type ThemeMode = ThemeId;
+export type UiDensity = 'comfortable' | 'cozy' | 'compact';
+
+export interface UiDensityOption {
+  id: UiDensity;
+  label: string;
+  description: string;
+}
+
+export const UI_DENSITY_OPTIONS: UiDensityOption[] = [
+  {
+    id: 'comfortable',
+    label: 'Comfortable',
+    description: 'Spacious editorial padding and tall controls',
+  },
+  {
+    id: 'cozy',
+    label: 'Cozy',
+    description: 'Balanced spacing for sidebars, ribbon, and reading canvas',
+  },
+  {
+    id: 'compact',
+    label: 'Compact',
+    description: 'Tight workstation layout that fits more pages and text on screen',
+  },
+];
 
 export interface CustomThemeColors {
   bg: string;
@@ -280,7 +305,7 @@ export interface ContextualSourceMatch {
   icon: string;
   path: string;
   score: number;
-  reason: 'current-page' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
+  reason: 'current-page' | 'pinned-context' | 'direct-match' | 'linked-neighbor' | 'ai-requested';
 }
 
 export interface RequestedLookupPage {

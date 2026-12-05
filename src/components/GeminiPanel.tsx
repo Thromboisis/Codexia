@@ -37,6 +37,7 @@ import {
   getPagePathString,
   markdownToRichHtml,
 } from '../lib/wikiUtils';
+import { ContextPagesSelector } from './ContextPagesSelector';
 import type {
   ActiveAiConfigInfo,
   AiChatSession,
@@ -62,6 +63,8 @@ interface GeminiPanelProps {
   onChangeModel: (model: string | null) => void;
   useFullWikiContext: boolean;
   onToggleFullWikiContext: (val: boolean) => void;
+  pinnedContextPageIds: string[];
+  onChangePinnedContextPageIds: (ids: string[]) => void;
   lookupMode: AiLookupMode;
   onChangeLookupMode: (mode: AiLookupMode) => void;
   onInsertIntoCurrentPage: (richHtml: string) => void;
@@ -103,6 +106,8 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
   onChangeModel,
   useFullWikiContext,
   onToggleFullWikiContext,
+  pinnedContextPageIds,
+  onChangePinnedContextPageIds,
   lookupMode,
   onChangeLookupMode,
   onInsertIntoCurrentPage,
@@ -377,6 +382,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         currentPage,
         useFullWikiContext,
         lookupMode,
+        contextPageIds: pinnedContextPageIds,
         model: effectiveModel || undefined,
       });
 
@@ -461,6 +467,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         useFullWikiContext,
         lookupMode,
         approvedPageIds: skipLookup ? undefined : chosenIds,
+        contextPageIds: pinnedContextPageIds,
         skipLookup,
         model: effectiveModel || undefined,
       });
@@ -594,7 +601,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         </div>
 
         {/* Header */}
-        <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="cx-ai-hdr px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 shrink-0" />
@@ -634,7 +641,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         </div>
 
         {/* Mode Tabs: Chat vs History */}
-        <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
+        <div className="cx-ai-tabs px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white/50 dark:bg-[#0d1117]/40">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80">
             <button
               type="button"
@@ -668,7 +675,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         {activeTab === 'history' ? (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* History Sub-Tabs & Search */}
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+            <div className="cx-ai-controls px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
               <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-200/60 dark:bg-slate-800/70">
                 <button
                   type="button"
@@ -736,7 +743,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             </div>
 
             {/* History List */}
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+            <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
               {historyError && (
                 <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
                   {historyError}
@@ -979,7 +986,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
         ) : (
         <>
         {/* Model Selector & Context Controls */}
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
+        <div className="cx-ai-controls px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0d1117]/60 space-y-2.5">
           {availableModels.length > 0 && (
             <div className="pb-2.5 border-b border-slate-200/80 dark:border-slate-800/80 space-y-1">
               <div className="flex items-center justify-between gap-2">
@@ -1122,10 +1129,22 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
               )}
             </div>
           )}
+
+          {/* Pinned Reference / Style Guide Pages */}
+          <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
+            <ContextPagesSelector
+              allPages={allPages}
+              currentPageId={currentPage?.id}
+              selectedPageIds={pinnedContextPageIds}
+              onChangeSelectedIds={onChangePinnedContextPageIds}
+              disabled={loading}
+              compact
+            />
+          </div>
         </div>
 
         {/* Chat Transcript */}
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        <div className="cx-ai-scroll flex-1 overflow-y-auto px-4 py-4 space-y-4">
           {messages.length === 0 ? (
             <div className="space-y-4 pt-2">
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -1479,7 +1498,7 @@ export const GeminiPanel: React.FC<GeminiPanelProps> = ({
             e.preventDefault();
             void handleSend();
           }}
-          className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]"
+          className="cx-ai-composer p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1117]"
         >
           <div className="flex items-end gap-2">
             <textarea
