@@ -55,6 +55,8 @@ import {
 import { StyleSetModal } from './components/StyleSetModal';
 import { CollaboratorPresenceBar } from './components/CollaboratorPresenceBar';
 import { ImportPagesModal } from './components/ImportPagesModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   applyThemeToDocument,
   sanitizeCustomTheme,
@@ -1382,19 +1384,25 @@ export default function App() {
 
   if (bootState === 'locked') {
     return (
-      <LoginScreen
-        onUnlock={handleUnlock}
-        unlocking={unlocking}
-        authError={authError}
-      />
+      <>
+        <LoginScreen
+          onUnlock={handleUnlock}
+          unlocking={unlocking}
+          authError={authError}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
   if (!hasActiveProject) {
     return (
-      <ProjectLauncher
-        onRefreshStatus={hydrateWorkspace}
-      />
+      <>
+        <ProjectLauncher
+          onRefreshStatus={hydrateWorkspace}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -1548,6 +1556,8 @@ export default function App() {
                 </>
               )}
             </button>
+
+            <PWAInstallButton variant="header" />
 
             <button
               type="button"
@@ -1839,6 +1849,8 @@ export default function App() {
         }
         onImportPages={handleImportPages}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

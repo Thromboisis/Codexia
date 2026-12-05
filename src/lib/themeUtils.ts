@@ -218,4 +218,16 @@ export function applyThemeToDocument(
   } else {
     root.classList.remove('dark');
   }
+
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    const builtInSwatches = WIKI_THEMES.find((t) => t.id === resolvedId)?.swatches;
+    const nextColor =
+      customTheme?.colors.sidebar ||
+      customTheme?.colors.bg ||
+      builtInSwatches?.sidebar ||
+      builtInSwatches?.bg ||
+      (isDark ? '#0d1117' : '#ffffff');
+    themeColorMeta.setAttribute('content', nextColor);
+  }
 }

@@ -10,9 +10,11 @@ import {
   RotateCcw,
   Rows3,
   Save,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   formatRelativeTime,
   sanitizeWikiHtml,
@@ -907,6 +909,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </form>
               )}
             </div>
+          </section>
+
+          {/* 3. Progressive Web App Installation */}
+          <section className="pt-5 border-t cx-border space-y-2.5">
+            <div className="text-xs font-semibold cx-heading flex items-center gap-1.5">
+              <Smartphone className="w-4 h-4 text-[var(--cx-accent)]" />
+              <span>Install App (Desktop &amp; Mobile)</span>
+            </div>
+            <PWAInstallButton variant="card" />
           </section>
         </div>
       </div>
